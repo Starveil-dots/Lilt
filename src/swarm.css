@@ -1,0 +1,347 @@
+.assistant {
+  grid-template-rows: auto;
+  grid-auto-rows: auto;
+}
+.teamActions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-inline-size: 0;
+}
+.teamActions .btn {
+  font-size: 12px;
+  padding-inline: 6px;
+  gap: 4px;
+}
+.teamActions .btn.icon {
+  min-width: 22px;
+  width: 24px;
+  padding: 0;
+}
+.teamActions .teamEntry {
+  background: var(--mintSoft);
+  color: var(--mint);
+  gap: 5px;
+  flex: 1 1 0;
+}
+.teamEntry b {
+  font: 13px var(--num);
+}
+.teamActions .modelToggle {
+  color: var(--sub);
+}
+.teamActions .modelToggle svg {
+  width: 12px;
+}
+.modelPreferences summary,
+.quick summary {
+  cursor: pointer;
+  color: var(--normal);
+  font-size: 13px;
+  font-weight: 550;
+  padding-block: 4px;
+}
+.modelFields {
+  display: grid;
+  gap: 14px;
+  padding-top: 14px;
+}
+.quick .presetGrid {
+  margin-top: 10px;
+}
+.layerLabel small.layerWorker {
+  color: var(--mint);
+}
+.workerHeading {
+  min-width: 0;
+}
+.workerHeading span,
+.peerLabel > span,
+.peerMeta strong {
+  overflow: clip;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  min-inline-size: 0;
+}
+.swarmDesk {
+  grid-column: 1/-1;
+  grid-row: 2;
+  display: grid;
+  grid-template-columns: minmax(0, 1.22fr) minmax(440px, 1fr);
+  grid-template-rows: 54px minmax(0, 1fr);
+  grid-template-areas: 'top top' 'canvas members';
+  min-width: 0;
+  min-height: 0;
+}
+.swarmTop,
+.swarmControls,
+.swarmTransport,
+.swarmCaption,
+.peerMeta,
+.peerLabel,
+.workLegend {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-inline-size: 0;
+}
+.swarmTop {
+  grid-area: top;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel2);
+}
+.swarmTop h2 {
+  font-size: 15px;
+  gap: 10px;
+}
+.swarmTop h2 svg.lucide {
+  color: var(--mint);
+  width: 18px;
+  height: 18px;
+}
+.swarmCount {
+  color: var(--mint);
+  font-size: 12px;
+}
+.swarmTop .swarmCount {
+  margin-inline-start: 8px;
+  padding-inline-start: 16px;
+  border-left: 1px solid var(--border);
+}
+.swarmControls {
+  min-height: 56px;
+  padding: 0 19px;
+  gap: 12px;
+}
+.swarmControls h2 {
+  font-size: 14px;
+}
+.swarmControls .select {
+  max-inline-size: 40%;
+}
+.swarmBoard {
+  grid-area: canvas;
+  min-height: 0;
+  min-width: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) 40px 62px;
+  grid-template-columns: minmax(0, 1fr);
+  background: var(--deep);
+}
+.mixModes {
+  display: flex;
+  gap: 2px;
+  background: var(--panel2);
+  border-radius: 8px;
+  padding: 3px;
+}
+.mixModes .btn {
+  height: 27px;
+  padding: 0 12px;
+}
+.swarmSurface {
+  display: grid;
+  place-items: center;
+  min-height: 0;
+  min-width: 0;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  overflow: clip;
+}
+.swarmSurface canvas {
+  display: block;
+  max-inline-size: 100%;
+  max-block-size: 100%;
+}
+.swarmSurface[data-detail] {
+  position: relative;
+}
+.swarmSurface[data-detail]::after {
+  content: attr(data-detail);
+  position: absolute;
+  inset: 6px 7px auto auto;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: #14161bc9;
+  color: var(--normal);
+  font-size: 11px;
+}
+.swarmBoard > .swarmSurface {
+  margin: 0 18px;
+  background: radial-gradient(#343941 1px, transparent 1px) 0 0/18px 18px;
+}
+.swarmCaption {
+  justify-content: space-between;
+  color: var(--sub);
+  font-size: 12px;
+  padding-inline: 20px;
+}
+.swarmCaption > span:first-child {
+  font-family: var(--num);
+}
+.swarmTransport {
+  padding: 0 22px;
+  gap: 18px;
+  background: var(--panel);
+  border-top: 1px solid var(--line);
+}
+.swarmTransport input {
+  flex: 1;
+}
+.swarmTransport span {
+  font: 13px var(--num);
+  white-space: nowrap;
+}
+.swarmSide {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border-left: 1px solid var(--line);
+  container: members/inline-size;
+}
+.peerGrid {
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: minmax(166px, 1fr);
+  gap: 12px;
+  padding: 0 14px 4px;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.peerGrid > li {
+  min-height: 0;
+}
+.peerCard {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 40px minmax(0, 1fr) 36px;
+  width: 100%;
+  height: 100%;
+  gap: 0;
+  background: var(--panel2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  text-align: left;
+}
+.peerCard:hover {
+  border-color: var(--mint);
+}
+.peerMeta,
+.peerLabel {
+  padding: 0 12px;
+  gap: 6px;
+}
+.peerMeta strong {
+  font-size: 13px;
+}
+.peerState {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--sub);
+  margin-inline-start: auto;
+  flex: none;
+}
+.livePeer .peerState {
+  color: var(--mint);
+}
+.peerState i {
+  display: block;
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.peerCard .swarmSurface {
+  width: 100%;
+  height: 100%;
+  background: #111319;
+}
+.peerLabel span {
+  font-size: 12px;
+  color: var(--normal);
+}
+.peerLabel small {
+  margin-inline-start: auto;
+  flex: none;
+}
+.peerLabel svg.lucide {
+  width: 14px;
+  color: var(--muted);
+}
+.peerCard.blocked {
+  border-color: #804943;
+}
+.blocked .peerState,
+.blocked .peerLabel span,
+.btn.workError,
+.workError,
+.drawingTransport strong.workError {
+  color: var(--danger);
+}
+.workLegend {
+  font-size: 12px;
+  color: var(--sub);
+  padding: 9px 18px;
+  gap: 8px;
+}
+.noPeers {
+  flex: 1;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 14px;
+  text-align: center;
+  color: var(--sub);
+  padding-inline: 36px;
+  padding-bottom: 55px;
+}
+.noPeers p {
+  max-inline-size: 26em;
+}
+.noPeers h2 {
+  font-size: 16px;
+}
+.noPeers > svg.lucide {
+  color: var(--mint);
+  width: 36px;
+  height: 36px;
+  stroke-width: 1.5;
+}
+@container members (min-width:920px) {
+  .peerGrid:has(li:nth-child(3)) {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@container members (max-width:530px) {
+  .peerGrid {
+    gap: 8px;
+    padding-inline: 10px 3px;
+    grid-auto-rows: minmax(150px, 1fr);
+  }
+  .peerMeta,
+  .peerLabel {
+    padding-inline: 9px;
+  }
+  .peerState {
+    font-size: 11px;
+  }
+}
+@media (max-width: 1140px) {
+  .teamActions .modelToggle {
+    gap: 2px;
+    padding-inline: 3px;
+  }
+  .teamEntry svg.lucide {
+    display: none;
+  }
+  .swarmCaption {
+    font-size: 11.5px;
+  }
+}

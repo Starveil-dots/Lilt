@@ -1,0 +1,169 @@
+.audioButtons {
+  gap: 1px;
+}
+.audioButtons .btn.icon {
+  min-width: 26px;
+  width: 26px;
+}
+.audioDialog {
+  width: min(618px, 93vw);
+}
+.markerList {
+  display: grid;
+  max-height: 25vh;
+  overflow: auto;
+  gap: 3px;
+}
+.markerList .row {
+  min-height: 32px;
+  background: var(--ctrl);
+  border-radius: 5px;
+  padding-left: 10px;
+}
+.markerList .row > button:first-child {
+  justify-content: flex-start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+  flex: 1;
+}
+.markerList .row svg:first-child {
+  color: var(--mint);
+}
+.waveBox {
+  height: 74px;
+  background: #17201f;
+  border: 1px solid #34443e;
+  position: relative;
+  cursor: crosshair;
+  overflow: clip;
+}
+.waveBox i {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  border-left: 2px solid var(--playhead);
+}
+.trackRowItem.waveRow {
+  height: 55px;
+  position: sticky;
+  top: 32px;
+  z-index: 2;
+  background: #162123;
+}
+.trackRowItem.waveRow .trackLeft {
+  background: var(--panel);
+}
+@media (max-height: 740px) {
+  .trackRowItem.waveRow {
+    position: relative;
+    top: 0;
+  }
+}
+.trackRowItem.waveRow.compact {
+  height: 27px;
+}
+.waveRow .trackGrid {
+  background-color: #162123;
+}
+.waveRow .trackTitle svg.lucide {
+  color: var(--mint);
+}
+.waveRow .waveform {
+  position: absolute;
+  bottom: 2px;
+  pointer-events: none;
+}
+.waveRow .cue {
+  font-size: 11px;
+  position: absolute;
+  top: 1px;
+  color: #ffc484;
+  gap: 2px;
+  background: #252735ed;
+  border-radius: 3px;
+  padding: 2px 4px;
+  height: 18px;
+  overflow: clip;
+  max-width: 156px;
+  justify-content: flex-start;
+}
+.waveRow .cue:hover {
+  outline: 1px solid currentColor;
+}
+.cue svg.lucide {
+  width: 11px;
+  height: 11px;
+}
+.cue span {
+  overflow: clip;
+  text-overflow: ellipsis;
+}
+.cue.lyric {
+  color: #c7b3ff;
+}
+.waveRow .cue.note {
+  top: auto;
+  bottom: 2px;
+  color: var(--playhead);
+}
+.waveRow .cue.note.done {
+  color: var(--mint);
+}
+.waveRow .noteBand {
+  position: absolute;
+  bottom: 2px;
+  height: 18px;
+  color: var(--playhead);
+  border-inline: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  border-radius: 3px;
+  background: color-mix(in srgb, currentColor 13%, transparent);
+  pointer-events: none;
+}
+.waveRow .noteBand.done {
+  color: var(--mint);
+}
+.waveRow .noteBand.current {
+  background: color-mix(in srgb, currentColor 22%, transparent);
+}
+.waveRow .noteBand.review {
+  color: var(--lilac);
+}
+.waveRow .cue.note.review {
+  color: var(--lilac);
+}
+.listenBand {
+  background: #78ecbb1a;
+  border-inline: 2px solid #9cedbd99;
+  position: absolute;
+  top: 0;
+  height: 100%;
+  pointer-events: none;
+}
+@media (max-width: 1180px) {
+  .timeControls .btn.auto span {
+    display: none;
+  }
+  .timeControls .separator {
+    margin-inline: 2px;
+  }
+  .timeControls .btn.icon {
+    width: 25px;
+    min-width: 25px;
+  }
+}
+@media (max-width: 1060px) {
+  .timeControls .timeZoom .btn:nth-child(2) {
+    display: none;
+  }
+  .timeControls .timeCode {
+    margin-left: 4px;
+  }
+  .timeControls .transport .play.btn.icon {
+    margin-inline: 0;
+  }
+  .timeControls .timeCode .num {
+    width: 45px;
+  }
+}

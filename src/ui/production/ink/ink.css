@@ -1,0 +1,421 @@
+.production.inkDesk {
+  grid-template-columns: minmax(0, 1fr) clamp(346px, 26vw, 426px);
+}
+.inkDesk .pNav .btn {
+  flex-shrink: 0;
+}
+.inkDesk .pNav .btn.active {
+  box-shadow: inset 0 -2px var(--mint);
+}
+.inkDesk .pTools {
+  scrollbar-gutter: stable;
+}
+.inkDesk .pTools input:not([type]),
+.inkDesk textarea {
+  min-width: 0;
+  width: 100%;
+}
+.inkDesk textarea {
+  resize: vertical;
+  line-height: 1.55;
+  padding: 9px 11px;
+  min-height: 64px;
+  scrollbar-gutter: stable;
+}
+.inkDesk .pLower {
+  overflow: auto;
+  min-height: 0;
+}
+.inkClock {
+  margin-left: auto;
+  flex: none;
+  color: var(--sub);
+  font: 12px var(--num);
+  padding-inline: 9px;
+}
+.inkBlock {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 9px;
+  min-width: 0;
+}
+.beatOutside {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  color: #ffd8b4;
+  background: #312821;
+  border-left: 3px solid #e4a26a;
+  border-radius: 4px;
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.beatOutside .inkPills {
+  max-height: 100px;
+  overflow-y: auto;
+}
+.rimTools {
+  display: grid;
+  gap: 9px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.rimTools.on {
+  padding: 12px;
+  background: #191c22;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+}
+.rimTools > .row > svg {
+  color: #ffc580;
+}
+.rimTools > .row > .check {
+  flex: 1;
+}
+.rimTools .pLine {
+  justify-content: space-between;
+}
+.rimMain {
+  display: grid;
+  grid-template-columns: 62px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+}
+.rimMain > div {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.rimMain .range {
+  width: 100%;
+  margin: 0;
+}
+.rimDial {
+  width: 62px;
+  height: 62px;
+}
+.rimAngles {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 3px;
+}
+.rimAngles .btn {
+  min-width: 0;
+  height: 27px;
+  padding-inline: 3px;
+  font-size: 12px;
+  background: var(--ctrl);
+}
+.inkPair {
+  display: grid;
+  grid-template-columns: 1fr 1.25fr;
+  gap: 7px;
+  min-width: 0;
+}
+.inkPair > *,
+.inkDesk .pair > *,
+.inkDesk .three > *,
+.inkDesk .pLine > input,
+.inkDesk .pLine > label {
+  min-width: 0;
+}
+.inkDesk .pSection .pLine > .btn,
+.inkDesk .pLine > .check {
+  flex: none;
+  white-space: nowrap;
+}
+.inkDesk .pLine .num {
+  flex: 1;
+}
+.inkDesk .pSection .pLine > .select {
+  flex: 1;
+}
+.inkDesk .pSection small {
+  color: var(--sub);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.inkDesk .pSection .select select {
+  max-width: 100%;
+}
+.inkDesk .pSection summary {
+  font-size: 13px;
+  line-height: 1.6;
+}
+.inkDesk .pSection details + details {
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+.inkDesk .pSection .keyButton {
+  min-width: 24px;
+}
+.inkDesk .pSection textarea,
+.inkDesk .pSection .num {
+  font-variant-numeric: tabular-nums;
+}
+.inkDesk .pSection .inlineName {
+  width: 76px;
+}
+.inkDesk .inkBar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 5px 14px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--line);
+}
+.inkDesk .inkBar h2 {
+  font-size: 13px;
+  margin-right: 8px;
+}
+.inkDesk .inkBar small {
+  font-size: 12px;
+  color: var(--sub);
+}
+.inkDesk .inkBar .select,
+.inkDesk .inkBar input {
+  max-width: 35%;
+}
+.inkDesk .inkBar .btn {
+  height: 28px;
+}
+.inkDesk .inkBar .num {
+  width: 115px;
+}
+.inkDesk .inkTray {
+  height: 100%;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-height: 135px;
+  min-width: 0;
+}
+.inkDesk .inkDeck {
+  display: flex;
+  gap: 9px;
+  padding: 10px 14px;
+  overflow: auto;
+  align-items: stretch;
+  min-height: 0;
+}
+.inkDesk .inkTile {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  text-align: left;
+  gap: 4px;
+  min-width: 95px;
+  max-width: 158px;
+  padding: 6px 8px;
+  background: var(--ctrl);
+  color: var(--normal);
+  border: 1px solid transparent;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.inkDesk .inkTile:hover {
+  background: var(--hover);
+}
+.inkDesk .inkTile[aria-pressed='true'] {
+  border-color: var(--mint);
+  background: var(--green);
+  color: var(--mint);
+}
+.inkDesk .inkTile :is(span, small) {
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+  flex: none;
+}
+.inkDesk .inkTile .checker {
+  height: 0;
+  min-height: 22px;
+  width: 100%;
+  flex: 1;
+  border-radius: 3px;
+}
+.inkDesk .inkTile .inkGlyph {
+  height: 0;
+  flex: 1;
+  min-height: 25px;
+  text-align: center;
+  font-size: clamp(19px, 3.5vh, 44px);
+  line-height: 1.3;
+  margin: auto;
+  display: grid;
+  place-items: center;
+}
+.inkDesk .inkTile .inkDetails {
+  color: var(--sub);
+  font-size: 12px;
+}
+.inkDesk .inkTile.current {
+  box-shadow: inset 0 2px var(--playhead);
+}
+.inkDesk .inkEmpty {
+  align-self: center;
+  max-width: 45em;
+  line-height: 1.7;
+  font-size: 13px;
+  color: var(--sub);
+  margin: 0 auto;
+  padding: 0 17px;
+}
+.inkDesk .inkPills {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.inkDesk .inkPills .btn {
+  height: 27px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+}
+.inkDesk .inkPills .btn.active {
+  border-color: var(--mint);
+}
+.inkDesk .inkValue {
+  display: grid;
+  grid-template-columns: 1fr 93px auto;
+  gap: 6px;
+  align-items: center;
+}
+.inkDesk .inkScrub {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.inkDesk .inkScrub > .range {
+  width: 100%;
+  min-width: 20px;
+}
+.inkDesk .inkScrub output {
+  position: absolute;
+  bottom: 105%;
+  left: 0;
+  background: var(--mintSoft);
+  color: var(--mint);
+  white-space: nowrap;
+  padding: 5px 9px;
+  border-radius: 5px;
+  pointer-events: none;
+  font-size: 12px;
+}
+.inkDesk .inkCaption {
+  position: relative;
+  display: grid;
+  gap: 4px;
+}
+.inkDesk .inkCaption + .inkCaption {
+  border-top: 1px solid var(--line);
+  padding-top: 9px;
+}
+.inkDesk .inkCode {
+  font: 13px/1.6 var(--num);
+  tab-size: 2;
+  color: #e7e6fb;
+  background: #14171f;
+  min-width: 0;
+  min-height: 74px;
+  border: 0;
+  resize: none;
+  height: 100%;
+  white-space: pre;
+  overflow: auto;
+  padding: 13px 19px;
+}
+.inkDesk .inkCode:focus-visible {
+  outline-offset: -2px;
+}
+.inkDesk .inkDeck.vertical {
+  display: block;
+  padding: 0;
+}
+.inkDesk .inkRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 16px;
+  color: var(--normal);
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+  border-radius: 0;
+  background: transparent;
+  width: 100%;
+  border-top: 0;
+  border-inline: 0;
+  line-height: 1.6;
+  text-align: left;
+}
+.inkDesk .inkRow:hover {
+  background: var(--hover);
+}
+.inkDesk .inkRow[aria-pressed='true'] {
+  background: var(--mintSoft);
+  color: var(--mint);
+}
+.inkDesk .inkRow strong {
+  font: 12px var(--num);
+  min-width: 69px;
+  color: var(--mint);
+}
+.inkDesk .inkRow .pEllipsis {
+  flex: 1;
+}
+.inkDesk .inkRow small {
+  color: var(--sub);
+  white-space: nowrap;
+}
+.inkDesk .inkIssue {
+  color: var(--danger);
+}
+.inkDesk .inkRow:focus-visible {
+  outline-offset: -2px;
+}
+.inkDesk .inkSwatch {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 24px;
+  padding: 2px;
+  flex: 1;
+  border-radius: 4px;
+}
+.inkDesk .inkMontage {
+  width: 100%;
+  max-width: 100%;
+  display: block;
+}
+.inkDesk .inkScale {
+  width: 100%;
+  height: 100%;
+  min-height: 106px;
+  touch-action: none;
+  display: block;
+  cursor: crosshair;
+}
+.inkDesk progress {
+  width: 100%;
+  accent-color: var(--mint);
+}
+@media (max-width: 1120px) {
+  .production.inkDesk {
+    grid-template-columns: minmax(0, 1fr) 328px;
+  }
+  .inkDesk .inkClock {
+    font-size: 11.5px;
+  }
+}
+@media (max-height: 780px) {
+  .inkDesk .pSection {
+    gap: 8px;
+  }
+  .inkDesk .inkBar {
+    min-height: 38px;
+  }
+  .inkDesk .inkDeck {
+    padding-block: 8px;
+  }
+}

@@ -1,0 +1,330 @@
+.assistant .heading {
+  container: ai-head / inline-size;
+  white-space: nowrap;
+}
+.assistant .watchButton {
+  color: var(--lilac);
+  background: #343147;
+  font-size: 12px;
+  padding: 0 8px;
+  height: 26px;
+  gap: 4px;
+}
+.assistant .watchButton.receiving {
+  color: var(--mint);
+  background: var(--mintSoft);
+}
+.assistant .heading .btn.icon {
+  width: 26px;
+  min-width: 26px;
+}
+.watchButton svg.lucide,
+.assistant .live svg.lucide {
+  width: 14px;
+  height: 14px;
+}
+.assistant .live {
+  margin-right: 3px;
+}
+@container ai-head (max-width:256px) {
+  .assistant .live span {
+    display: none;
+  }
+}
+@container ai-head (max-width:215px) {
+  .assistant .watchButton {
+    padding-inline: 6px;
+  }
+  .assistant .heading h2 {
+    gap: 5px;
+  }
+  .assistant .watchButton svg.lucide {
+    display: none;
+  }
+}
+@container ai-head (max-width:193px) {
+  .assistant .heading h2 .aiIcon {
+    display: none;
+  }
+}
+.watching .toastRegion {
+  bottom: 156px;
+  max-width: 42vw;
+}
+.noteReady {
+  color: var(--mint);
+  margin-right: auto;
+}
+.aiSettings .backgroundOptions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--sub);
+  font-size: 12px;
+}
+.workspace.watching {
+  grid-template-rows: var(--header) minmax(0, 1fr);
+  grid-template-areas: 'header header header' 'left stage right';
+  grid-template-columns: var(--left) minmax(0, 1fr) clamp(270px, 23.7vw, 420px);
+}
+.drawingMain {
+  grid-area: stage;
+  display: grid;
+  grid-template-rows: auto 1fr auto auto;
+  min-width: 0;
+  min-height: 0;
+  background: var(--deep);
+}
+.inkHeader,
+.inkWindowFoot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 48px;
+  padding: 0 14px 0 19px;
+}
+.inkHeader h2 {
+  font-size: 14px;
+}
+.inkHeader h2 svg.lucide {
+  color: var(--lilac);
+  width: 18px;
+  height: 18px;
+}
+.takeState {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: #302d41;
+  color: #cfc5ff;
+  padding: 4px 9px;
+  border-radius: 5px;
+  font-size: 12px;
+}
+.takeState.streaming {
+  background: var(--mintSoft);
+  color: var(--mint);
+}
+.inkWindow {
+  position: relative;
+  min-height: 0;
+  min-width: 0;
+  margin: 6px 20px 0;
+}
+.inkWindow canvas {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  box-shadow: 0 6px 30px #04040840;
+}
+.inkWindowFoot {
+  height: 46px;
+  justify-content: space-between;
+  color: var(--sub);
+  font: 12px var(--num);
+}
+.inkWindowFoot .row {
+  gap: 1px;
+}
+.inkWindowFoot .row span {
+  min-width: 48px;
+  text-align: center;
+}
+.drawingTransport {
+  display: grid;
+  gap: 8px;
+  border-top: 1px solid var(--border);
+  padding: 12px 24px 18px;
+  background: var(--panel2);
+  min-width: 0;
+}
+.drawingTransport .heading {
+  min-width: 0;
+}
+.drawingTransport .heading strong {
+  font-size: 14px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.drawingTransport .heading small {
+  flex: none;
+  color: var(--lilac);
+}
+.drawingTransport .row {
+  gap: 5px;
+}
+.drawingTransport .row .select {
+  flex: 0 0 80px;
+}
+.drawingPosition {
+  font: 13px var(--num);
+  color: var(--sub);
+  margin-left: 9px;
+}
+.drawingLog {
+  list-style: none;
+  padding: 0 9px 12px;
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
+  scrollbar-gutter: stable;
+}
+.drawingLog button {
+  width: 100%;
+  height: 60px;
+  min-width: 0;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  gap: 12px;
+  justify-content: flex-start;
+}
+.drawingLog button:hover {
+  background: var(--ctrl);
+}
+.drawingLog button[aria-current='step'] {
+  background: #302e43;
+  border-color: #514969;
+}
+.drawingLog .stepIndex {
+  font: 13px var(--num);
+  color: var(--muted);
+}
+.drawingLog button[aria-current='step'] .stepIndex {
+  color: var(--lilac);
+}
+.drawingLog button > span:nth-child(2) {
+  display: grid;
+  gap: 5px;
+  text-align: left;
+  min-width: 0;
+}
+.drawingLog strong,
+.drawingLog small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.drawingLog strong {
+  font-weight: 500;
+}
+.drawingLog svg.lucide {
+  color: var(--mint);
+  margin-left: auto;
+  width: 14px;
+}
+.drawingCode {
+  grid-area: right;
+  background: var(--panel);
+  border-left: 1px solid var(--line);
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.drawingCode .heading {
+  padding: 0 13px 0 18px;
+  height: 48px;
+  flex: none;
+}
+.drawingCode h2 {
+  font-size: 14px;
+}
+.drawingCodeTabs {
+  background: var(--deep);
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 3px;
+  margin: 4px 14px 16px;
+  border-radius: 8px;
+}
+.drawingCodeTabs .btn.active {
+  color: var(--text);
+  background: #363a46;
+}
+.opName {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--sub);
+  font-size: 12px;
+  padding: 0 18px 14px;
+}
+.opName b {
+  font: 14px var(--num);
+  color: var(--lilac);
+}
+.drawingCode pre {
+  margin: 0;
+  padding: 17px;
+  background: #181a20;
+  border-top: 1px solid var(--line);
+  flex: 1;
+  min-height: 0;
+  color: var(--sub);
+  user-select: text;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 2;
+}
+.drawingCode pre:focus-visible {
+  outline: 2px solid var(--mint);
+  outline-offset: -2px;
+}
+.drawingCode code {
+  font: 13px/1.74 var(--num);
+}
+.drawingCode .prop {
+  color: #b6cafd;
+}
+.drawingCode .str {
+  color: #a4dfc8;
+}
+.drawingCode .literal {
+  color: #f5b59d;
+}
+.drawingLens {
+  flex: none;
+  padding: 12px 16px 16px;
+  border-top: 1px solid var(--line);
+}
+.drawingLens small {
+  font: 12px var(--num);
+}
+.drawingLens canvas {
+  width: 100%;
+  height: auto;
+  margin-top: 12px;
+  border-radius: 6px;
+}
+.drawingHint {
+  padding: 15px 12px;
+  color: var(--sub);
+  font-size: 13px;
+  line-height: 1.85;
+  text-wrap: pretty;
+}
+.drawingCode .drawingHint {
+  padding-inline: 19px;
+  border-top: 1px solid var(--line);
+}
+@media (max-width: 1100px), (max-height: 730px) {
+  .inkHeader,
+  .inkWindowFoot {
+    height: 42px;
+    gap: 8px;
+    padding-inline: 12px;
+  }
+  .inkWindow {
+    margin: 0 14px;
+  }
+  .drawingTransport {
+    gap: 5px;
+    padding: 8px 17px 12px;
+  }
+  .drawingLog button {
+    height: 53px;
+    gap: 9px;
+  }
+}

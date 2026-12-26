@@ -1,0 +1,181 @@
+import type { z } from 'zod'
+
+type Schema = z.core.JSONSchema.JSONSchema
+type Field = Schema | boolean
+type Command = { name: string; title: string; schema: Schema }
+
+// Only explain semantics here. Required fields, ranges, types and choices
+// come from the same schema that accepts the command.
+const placement: Record<string, string> = {
+  layer: '图层 ID 或唯一名称；新建时用新 ID',
+  create: '新建层的显示名；省略则编辑已有层',
+  index: '从底部 0 起；与 below、above 三选一',
+  below: '放在此图层下方',
+  above: '放在此图层上方',
+}
+const card = {
+  art: '画稿 ID 或名称',
+  align: '对齐接点，旋转和翻转的中心',
+  position: '接点的画布坐标 [x,y]',
+  from: '移动已有落点时的原时间',
+  dir: '冲刺方向，负左正右',
+  still: '固定姿势',
+  rotation: '角度 °',
+  flip: '左右翻转',
+  route: '按时间递增的 [经过帧,横移,纵移,角度?,宽比?,高比?] 列表',
+}
+const hints: Record<string, Record<string, string>> = {
+  beats: {
+    base: 'local 保留本地拍号；film 可继承全片。写在镜头源工程',
+    film: '整片拍表。返回 warnings 列出镜外的绑拍键',
+  },
+  camera: { frame: '机位和震动都可绑拍；数字为动作帧或本镜输出帧' },
+  timing: { step: 'expose 保持 1–12 帧，如 60 fps 用 4 或 6' },
+  crop: {
+    path: 'SVG 路径；null 不裁切',
+    frame: '指定时间写键，命令一致才插值；省略改为静态',
+    remove: '有 frame 删除该键，无 frame 清空裁切',
+  },
+  checkIgnore: {
+    reason: '记录例外原因，检查结果保留在 ignored 中',
+    layers: '仅匹配指定层；默认全部',
+    film: '按全片帧号指定例外。跨切点闪烁只匹配全片规则',
+    region: '限制在 [x,y,宽,高]，例如只放行膝弯附近的尖角',
+    max: '允许的峰值，滑窗为 windowFlash / windowRed；超过后重新提示',
+    to: '止帧不含',
+  },
+  grade: {
+    layers: '受光部件放在一组，不选背景；空数组为整镜或整个动作',
+    rim: '自动内亮边。angle 光向，width 宽度上限 px，省略自动；fill 补光，protect 避光；signals:[{mark,color}] 取首个为真的 c.mark，null 关光；minLength 过滤短段 px',
+    blend: '反相时对调 multiply / screen',
+    frame: '给 clipPath 打键，使用源动作帧或拍点',
+    to: '结束帧，不含',
+  },
+  swap: card,
+  perform: { ...card, lead: '预备帧数', lift: '腾空高度，默认 0', force: '动作力度', settle: '回稳帧数' },
+  face: { ...card, source: '脸部接点', half: '过渡画稿', duration: '提前几帧插入过渡', offset: '相对位移' },
+  cord: {
+    start: '起点；有 wrap 时可默认取绕线起点',
+    end: '终点，null 为自由尾端',
+    length: '自然长度 px',
+    sag: '下垂量',
+    floor: '水平地面 Y',
+    ground: '台阶折线，至少两个 [x,y]',
+    pulses: '帧、拍点或 {beat,force,hz}，沿弦的法向回弹',
+    tracks: 'length / floor / wind / sag / groundX / groundY 各用 {base,keys:[{t,v,ease,when?,curve?}]}',
+    groundLayer: '折线使用此图层的局部坐标',
+    preRollMotion: 'source 取真实历史，extrapolate 外推，hold 静止预跑',
+    solver: '2 新动力，旧文件默认 1',
+    autoSpeed: '启用后限速不低于锚点峰速的三倍',
+    break: '双端线，at 为沿弦 0–1 位置；frame 断点时刻，snap 抽回力度；null 取消',
+    trail: '{frames:1,mode:"sweep"} 硬边扫掠；null 关闭',
+    wrap: '{layer,from,to,radius,turns} 沿两个接点绕线，可读出线点',
+    widths: '从根到尾的宽度，至少两项',
+    strands: '发丝内线，at 为横向位置',
+    gravity: '重力',
+    wind: '横向风力',
+    bounce: '回弹',
+    drag: '阻尼',
+    stiffness: '刚度',
+    preRoll: '预跑帧数',
+    maxSpeed: '速度上限',
+    segments: '分段数',
+    smooth: '平滑度',
+    width: '根部宽度',
+    tip: '尾端宽度',
+    outline: '描边宽度',
+    edge: '描边色',
+    angle: '自然角度 °',
+    inheritStretch: '跟随挤压拉伸',
+    from: '起帧',
+    to: '结束帧，不含',
+  },
+  text: {
+    text: '新建时必填，一层一行',
+    onsets: '逐字入场',
+    step: '字间帧差',
+    vertical: '竖排；沿线时竖轴对齐切线',
+    span: '沿线占比 [起,止]，如 [0.2,0.8]；null 恢复旧等分',
+    weight: '可变字体 wght 轴；如 900',
+    fallback: '缺字时替代的本机字体，results 列出位置',
+    glyphs: '字体轮廓，通常自动生成',
+    guide: '沿 SVG 路径排布',
+    cord: '沿连线层排布',
+    pop: '弹入帧数',
+  },
+  glyph: { index: '第几个字，从 0 起；不改变层序', frame: '指定时给动作通道打键' },
+  effect: {
+    type: 'mask / solid / order / line / blur',
+    radius: '模糊半径（工程像素），与 frame 和 ease 一起给半径打键',
+    removeKey: '只移除指定帧的模糊键',
+  },
+  program: {
+    api: '新建默认 3，编辑保留原版；明确传 3 才升级旧层',
+    override: '模块内部也使用图层版本的函数名列表，不能替换 const',
+    static: '只算第 0 帧；与 sequence 互斥',
+    glyphs: '{font,text,weight?,fallback?}：c.text(文字,x,基线y,字号,颜色)，c.glyph(字) 取轮廓',
+    code: 'function draw(c,frame,p){…}；c.globalCompositeOperation: source-over / multiply 正片叠底 / screen 滤色 / destination-out 本层挖洞',
+    params: '仅更新传入项；null 删参数，有键用 param',
+    seed: '随机种子，null 恢复按层分配',
+    inputs: '接点别名 → {layer,point}',
+    cords: '别名 → 连线 ID。c.cord(别名) 可读 points、parts、at(u)、tangent(u)',
+    modules: '公用代码 ID 列表',
+  },
+}
+
+function lines({ name, title, schema }: Command, common: Set<string>) {
+  const expand = (s: Schema): Schema => (s.$ref ? (schema.$defs?.[s.$ref.split('/').at(-1)!] ?? s) : s)
+  function describe(field: Field, depth = 0): string {
+    if (typeof field === 'boolean') return field ? '任意' : '禁用'
+    const s = expand(field)
+    if (s.enum) return s.enum.join('|')
+    if (s.const !== undefined) return String(s.const)
+    if (s.anyOf) {
+      if (s.anyOf.some((v) => expand(v).properties?.beat) && s.anyOf.some((v) => expand(v).properties?.slot)) {
+        common.add('拍点 = {beat} | {slot} | {line,char}，char 从 1 起；可加 offset（帧）')
+        return '拍点'
+      }
+      return s.anyOf.map((v) => describe(v, depth)).join(' | ')
+    }
+    if (Array.isArray(s.type)) return s.type.join('|')
+    if (s.type === 'array') {
+      if (s.prefixItems) return '[' + s.prefixItems.map((v) => describe(v, depth + 1)).join(',') + ']'
+      return s.items && !Array.isArray(s.items) ? '[' + describe(s.items, depth + 1) + ']' : '数组'
+    }
+    if (s.type === 'object') {
+      if (s.properties?.keys && s.properties.base) return '轨道'
+      if (s.properties?.d && s.properties.fill) return '路径'
+      if (!s.properties || depth > 1) return '对象'
+      return (
+        '{' +
+        Object.keys(s.properties)
+          .map((k) => k + (s.required?.includes(k) ? '' : '?'))
+          .join(',') +
+        '}'
+      )
+    }
+    const min = s.minimum ?? s.exclusiveMinimum
+    const lower =
+      typeof min === 'number' && min > Number.MIN_SAFE_INTEGER
+        ? (s.minimum !== undefined ? '≥' : '>') + min
+        : ''
+    const upper = s.maximum !== undefined && s.maximum < Number.MAX_SAFE_INTEGER ? '≤' + s.maximum : ''
+    return (s.type ?? '值') + lower + upper
+  }
+  const props = schema.properties ?? {}
+  const result = ['op: "' + name + '" · ' + title]
+  for (const [k, v] of Object.entries(props)) {
+    if (k === 'op') continue
+    const note =
+      hints[name]?.[k] ?? (props.create ? placement[k] : undefined) ?? (typeof v === 'object' && v.description)
+    const type = k === 'route' && note ? '数组' : describe(v)
+    result.push(k + (schema.required?.includes(k) ? '' : '?') + ': ' + type + (note ? ' · ' + note : ''))
+  }
+  return result.join('\n')
+}
+
+export function briefHelp(commands: Command[]) {
+  const common = new Set(['? 表示可选'])
+  const result = commands.map((cmd) => lines(cmd, common))
+  return [...common, ...result].join('\n')
+}
