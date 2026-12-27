@@ -39,7 +39,13 @@ export function readInk(p: Project, topic: string, req: Query, view = p, playhea
     const anchors = Object.fromEntries(
       [...(act?.points ?? [])].map(([k, n]) => [
         k,
-        { local: n.local, world: n.world, screen: point(m, n.local.x, n.local.y) },
+        {
+          local: n.local,
+          world: n.world,
+          screen: point(m, n.local.x, n.local.y),
+          basis: act?.axes?.get(k),
+          curve: req.full ? act?.guides?.get(k) : act?.guides?.get(k)?.map((a) => a.length),
+        },
       ]),
     )
     const prog = live.program
@@ -72,6 +78,7 @@ export function readInk(p: Project, topic: string, req: Query, view = p, playhea
         seed: prog.seed,
         sequence: prog.sequence,
         static: prog.static,
+        appearance: prog.appearance,
         override: prog.override,
         glyphs: prog.glyphs && (req.full ? prog.glyphs : { font: prog.glyphs.font, text: prog.glyphs.text }),
         inputs: prog.inputs,

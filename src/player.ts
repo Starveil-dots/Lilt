@@ -20,6 +20,11 @@ export const features = Object.freeze({
   programApi: 3,
   strokeGradient: true,
   blur: true,
+  panel: true,
+  paper: true,
+  curveInputs: true,
+  voice: true,
+  partMask: true,
 })
 export type PlayOptions = {
   autoplay?: boolean

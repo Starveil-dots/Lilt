@@ -14,6 +14,7 @@ import { solve, bindPose, rigOf } from './rig'
 import { skin, gridAt } from './rigmesh'
 import { beforeLens, afterLens } from './look'
 import { resolveMixer } from './mixer'
+import { attachPanel } from './panel-state'
 
 // The compositor works with a transient frame; no baking into authored tracks.
 // Raw, unmodified projects deliberately use the old fast path.
@@ -39,8 +40,8 @@ export function evaluate(source: Project, at: number): Frame {
   if (!source.production || evaluated.has(source)) return { p: source, t: at }
   const cached = cache.get(source)
   if (cached?.at === at) return cached.frame
-  const { p, t, local, shot } = shotFrame(source, at)
-  const result = compose(source, p, t, local, shot)
+  const { p, t, local, shot, filmTime } = shotFrame(source, at)
+  const result = compose(source, p, t, local, shot, undefined, undefined, filmTime)
   const caption = captionAt(source, result.p, at, result.t)
   if (caption) {
     result.p = { ...result.p, layers: [...result.p.layers, caption] }
@@ -64,6 +65,7 @@ function compose(
   shot?: Shot,
   drivers?: Map<number, Map<string, PartFrame>>,
   only?: string[],
+  filmTime = t,
 ): Frame {
   const b = p.production,
     id = clipID(p)
@@ -158,7 +160,12 @@ function compose(
       }
       frame.layers.splice(frame.layers.indexOf(arm), 0, back)
     }
-    for (const l of frame.layers) if (l.live?.text) lettering(frame, l, times.get(l.id) ?? t, matrices)
+    for (const l of frame.layers) {
+      if (l.live?.text) lettering(frame, l, times.get(l.id) ?? t, matrices)
+      if (l.live?.panel) {
+        attachPanel(l, l.live.panel, times.get(l.id) ?? t, p.fps, filmTime, source.fps)
+      }
+    }
   }
   // Deliberate impact-frame ink is a post-palette colour. Include it in
   // the temporary frame only; the user's locked source palette stays intact.

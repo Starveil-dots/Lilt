@@ -1,4 +1,5 @@
 import { dependencies } from '../ink/exchange'
+import { panelInfo } from '../ink/panel-data'
 import { clockAt } from '../ink/score'
 import { type Project, type Layer, type Track, poseChannels, activeCell } from '../model'
 import { transform, inverse, value, fields } from '../motion'
@@ -116,6 +117,7 @@ function scopedData(p: Project, shot: Shot | undefined, q: Query, input: Span, s
       ? {
           points: a.points,
           part: a.part,
+          panel: a.panel && panelInfo(a.panel),
           dock: a.dock,
           clip: a.clip,
           clipKeys: a.clipKeys && relevant(a.clipKeys, span, false),

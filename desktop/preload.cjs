@@ -45,7 +45,8 @@ for (const name of [
   'launchFile',
 ]) {
   api[name] = async (...args) => {
-    if (['save', 'auto', 'catalog', 'movie'].includes(name)) args = await Promise.all(args.map(sendText))
+    if (['save', 'auto', 'catalog', 'movie', 'finish'].includes(name))
+      args = await Promise.all(args.map(sendText))
     if (name === 'begin' && args[0]?.audio)
       args[0] = { ...args[0], audio: { ...args[0].audio, data: await sendText(args[0].audio.data) } }
     const result = await ipcRenderer.invoke('studio:' + name, ...args)
@@ -115,7 +116,9 @@ api.onRequest = (handler) => {
           }
         },
       )
-      if (data?.audio?.data?.length > chunkSize) {
+      if (data?.liltFailure) {
+        ipcRenderer.send('studio:result', id, { ok: false, ...data.liltFailure })
+      } else if (data?.audio?.data?.length > chunkSize) {
         const audio = { ...data.audio, data: await sendText(data.audio.data) }
         ipcRenderer.send('studio:result', id, { ok: true, data: { ...data, audio } })
       } else if (

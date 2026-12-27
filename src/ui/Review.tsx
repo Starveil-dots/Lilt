@@ -1,31 +1,27 @@
-import { readProjectFile } from '../core/project-file'
 import { useState, useRef, useEffect, useLayoutEffect, useMemo, useId, type FormEvent } from 'react'
 import {
   Check,
   MessageSquarePlus,
-  Scan,
   ArrowLeftRight,
   RotateCcw,
   Trash2,
   Expand,
   Focus,
-  FileUp,
   Columns2 as Compare,
   ChevronRight,
   Pencil,
   Play,
   Pause,
 } from 'lucide-react'
-import { type Project, type Note, fmt, clamp, near } from '../core/model'
+import { type Project, type Note, fmt, near } from '../core/model'
 import { noteLabel, covers } from '../core/note-time'
-import { dropImages } from '../core/images'
 import { current, actions, clipProject } from '../core/clips'
-import { comparisonProject, prettyRect, still } from '../core/review'
-import { render, snapshot } from '../core/render'
-import { useStudio, get, update, modal, problem, edit, tool, notify } from '../studio'
+import { prettyRect, still } from '../core/review'
+import { render } from '../core/render'
+import { useStudio, get, update, modal, problem, edit, notify } from '../studio'
 import { addNote, markNote, visitNote } from '../controls'
 import { setAI } from '../assistant'
-import { Dialog, Btn, Num, Select, Slider } from './parts'
+import { Dialog, Btn, Select, Slider } from './parts'
 
 export function Reviews() {
   const p = useStudio((s) => s.p),
@@ -54,7 +50,7 @@ export function Reviews() {
         />
       </div>
       <p className="muted">
-        在第 {fmt(t)} 帧框选画面，可指定起止帧。{linked ? '保存后，本机 AI 立即可读。' : ''}
+        在第 {fmt(t)} 帧框选画面，可指定起止帧。{linked ? '提交批注后本机 AI 立即可读，无需保存工程。' : ''}
       </p>
       <Btn className="secondary" onClick={() => modal('compare')}>
         <Compare />
@@ -513,6 +509,7 @@ function ReviewNote({ p, n }: { p: Project; n: Note }) {
           {remove ? '确认删除' : '删除'}
         </Btn>
         <span className="grow" />
+        <Btn onClick={() => update({ modal: 'compare', reviewNote: n.id })}>联看批注区间</Btn>
         {n.status === 'review' && (
           <Btn
             onClick={() => {
@@ -554,111 +551,4 @@ function ReviewNote({ p, n }: { p: Project; n: Note }) {
     </Dialog>
   )
 }
-export function CompareDialog() {
-  const { p, past, time } = get(),
-    prev = past.at(-1)?.p
-  const [other, set] = useState<Project | undefined>(prev)
-  const [name, setName] = useState('上次编辑前')
-  const [t, setTime] = useState(time),
-    [error, fail] = useState('')
-  const input = useRef<HTMLInputElement>(null)
-  const extraIds = useRef<string[]>([])
-  useEffect(() => () => dropImages(extraIds.current), [])
-  const upload = async (file: File) => {
-    try {
-      let ref = await comparisonProject(await readProjectFile(file))
-      extraIds.current.push(...Object.keys(ref.assets))
-      if (actions(ref).some((c) => c.action.id === current(p).action.id))
-        ref = clipProject(ref, current(p).action.id)
-      set(ref)
-      setName(file.name)
-      setTime(Math.min(t, ref.frames - 1))
-      fail('')
-    } catch (e) {
-      fail((e as Error).message)
-    }
-  }
-  const max = Math.min(p.frames, other?.frames ?? p.frames) - 1,
-    frame = clamp(t, 0, max)
-  const [scene, setScene] = useState(current(p).action.id)
-  const renderFrame = (q: Project) => snapshot(q, frame, 1280).toDataURL()
-  return (
-    <Dialog title="同帧对比" cls="compareDialog">
-      <div className="dialogBody">
-        <div className="row wrap">
-          <input
-            ref={input}
-            hidden
-            type="file"
-            accept=".lilt"
-            onChange={(e) => {
-              if (e.target.files?.[0]) void upload(e.target.files[0])
-            }}
-          />
-          <Btn className="secondary" onClick={() => input.current?.click()}>
-            <FileUp />
-            选择旧版 .lilt
-          </Btn>
-          {prev && (
-            <Btn
-              onClick={() => {
-                set(prev)
-                setName('上次编辑前')
-              }}
-            >
-              <RotateCcw />
-              上次编辑前
-            </Btn>
-          )}
-          {other && actions(other).length > 1 && (
-            <Select
-              label="对比动作"
-              value={current(other).action.id ?? scene}
-              options={actions(other).map((o) => [o.action.id, o.action.name] as const)}
-              onChange={(v) => {
-                set(clipProject(other, v))
-                setScene(v)
-              }}
-            />
-          )}
-        </div>
-        {error && <div className="error">{error}</div>}
-        {other ? (
-          <>
-            <div className="fieldRow">
-              <span>对照帧</span>
-              <Slider label="对照帧滑块" value={frame} max={Math.max(1, max)} step={1} onChange={setTime} />
-              <Num label="对照帧编号" value={frame} min={0} max={max} onChange={setTime} />
-            </div>
-            <p className="muted">
-              A：{name}　 /　B：{p.name} · {current(p).action.name}
-            </p>
-            <ImagePair
-              before={renderFrame(other)}
-              after={renderFrame(p)}
-              oldLabel="旧版"
-              newLabel="当前"
-              pixel={!!p.pixel}
-            />
-          </>
-        ) : (
-          <p className="muted">选择旧版工程，查看两版在相同帧号的画面。不会替换当前作品。</p>
-        )}
-      </div>
-      <div className="dialogFoot">
-        <Btn onClick={() => modal()}>关闭</Btn>
-        <Btn
-          className="primary"
-          onClick={() => {
-            modal()
-            tool('note')
-            update({ time: frame })
-          }}
-        >
-          <Scan />
-          给当前帧加批注
-        </Btn>
-      </div>
-    </Dialog>
-  )
-}
+export { CompareDialog } from './PlaybackReview'

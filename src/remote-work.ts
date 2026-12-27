@@ -9,17 +9,136 @@ type Task = {
   cancel: (reason?: string) => void
 }
 let active: Task | undefined
+let desktop: { task: string; taskId: string } | undefined
+export function markDesktop(task?: string) {
+  desktop = task ? { task, taskId: uid() } : undefined
+}
+type Stamp = { documentId: string; revision: number }
+type ReadState = Stamp & { busy: boolean }
+type Ticket = {
+  busy: () => boolean
+  start: () => void
+}
+const queue: Ticket[] = []
+const capacity = 8
+
+export class WorkError extends Error {
+  constructor(
+    message: string,
+    readonly details: Record<string, unknown>,
+  ) {
+    super(message)
+  }
+}
+
+const stamp = ({ documentId, revision }: Stamp) => ({ documentId, revision })
+export function checkRead(expected: Stamp, actual: Stamp) {
+  if (expected.documentId === actual.documentId && expected.revision === actual.revision) return
+  throw new WorkError('工程或版本已更改，未取图。请重新读取 state 后再请求。', {
+    code: 'LILT_STALE',
+    expected,
+    actual: stamp(actual),
+    canQueue: false,
+  })
+}
+
+export function busyError(task = 'editor', readable = false, code = 'LILT_BUSY') {
+  const status = jobStatus(true)
+  const canQueue = readable && queue.length < capacity
+  const names: Record<string, string> = {
+    check: '检查',
+    render: '导出',
+    frames: '拼图',
+    frame: '取图',
+    plan: '重渲预估',
+    hit: '追笔',
+    guard: '返修核对',
+    contacts: '接触检查',
+    compare: '版本比对',
+  }
+  return new WorkError(
+    (code === 'LILT_WAIT_TIMEOUT' ? '取图等待超时。' : '') +
+      (active ? '已有' + (names[active.task] ?? '任务') + '正在进行。' : '当前预览、绘制或出片尚未结束。') +
+      '请用 status 查看进度。' +
+      (canQueue ? '取图可指定等待秒数。' : readable ? '取图队列已满，请稍后再试。' : ''),
+    { ...status, task: active?.task ?? desktop?.task ?? task, code, canQueue },
+  )
+}
+
+// Waiting clients own neither the active job nor the document. Only the
+// original caller's disconnect can remove its ticket. No implicit aborts.
+export function wakeReads() {
+  if (!active && queue.length && !queue[0].busy()) queue.shift()!.start()
+}
+
+export function readTurn<T>(
+  get: () => ReadState,
+  requested: Partial<Stamp>,
+  seconds: number,
+  subscribe: ((cancel: (reason?: string) => void) => void) | undefined,
+  run: () => Promise<T>,
+): Promise<T> {
+  if (!Number.isFinite(seconds) || seconds < 0 || seconds > 120) throw Error('取图等待范围为 0 到 120 秒')
+  const now = get()
+  const expected = {
+    documentId: requested.documentId ?? now.documentId,
+    revision: requested.revision ?? now.revision,
+  }
+  checkRead(expected, now)
+  if (!active && !now.busy && !queue.length) return run()
+  if (!seconds || queue.length >= capacity) throw busyError('editor', true)
+  return new Promise((resolve, reject) => {
+    const deadline = Date.now() + seconds * 1000
+    const expired = () => busyError('editor', true, 'LILT_WAIT_TIMEOUT')
+    const ticket: Ticket = {
+      busy: () => get().busy,
+      start: () => {
+        clearTimeout(timer)
+        try {
+          if (Date.now() > deadline) throw expired()
+          checkRead(expected, get())
+          // Reserve the renderer in this same turn, before another job can enter.
+          run().then(resolve, reject).finally(wakeReads)
+        } catch (error) {
+          reject(error)
+          queueMicrotask(wakeReads)
+        }
+      },
+    }
+    const drop = (reason?: string) => {
+      const at = queue.indexOf(ticket)
+      if (at < 0) return
+      clearTimeout(timer)
+      queue.splice(at, 1)
+      reject(reason === 'timeout' ? expired() : Error('取图请求已断开'))
+      queueMicrotask(wakeReads)
+    }
+    const timer = setTimeout(() => drop('timeout'), seconds * 1000)
+    queue.push(ticket)
+    subscribe?.(drop)
+  })
+}
 
 export function jobStatus(busy = false) {
+  const reads = { queuedReads: queue.length, readQueueLimit: capacity, canQueue: queue.length < capacity }
   return active
     ? {
+        ...reads,
         busy: true,
         task: active.task,
         taskId: active.taskId,
+        cancellable: true,
         progress: active.progress,
         stopping: !!active.cancelled,
       }
-    : { busy, task: null, progress: null }
+    : {
+        ...reads,
+        busy,
+        taskId: busy ? (desktop?.taskId ?? null) : null,
+        task: busy ? (desktop?.task ?? 'editor') : null,
+        progress: null,
+        cancellable: false,
+      }
 }
 
 export function abortJob(id?: string) {
@@ -41,7 +160,7 @@ export async function runJob<T>(
     reason: () => string | undefined,
   ) => Promise<T>,
 ) {
-  if (active) throw Error('已有导出或检查正在进行。请用 status 查看进度或用 abort 停止任务。')
+  if (active) throw busyError()
   const job: Task = {
     task,
     taskId: uid(),
@@ -69,6 +188,9 @@ export async function runJob<T>(
     report(0, '准备')
     return await run(report, () => job.cancelled)
   } finally {
-    if (active === job) active = undefined
+    if (active === job) {
+      active = undefined
+      queueMicrotask(wakeReads)
+    }
   }
 }

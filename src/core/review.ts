@@ -4,6 +4,7 @@ import { snapshot } from './render'
 import { readStored } from './production/references'
 import { prepare } from './images'
 import { covers, noteTiming } from './note-time'
+import { namespace } from './production/external'
 
 export function still(p: Project, t: number, r: Rect) {
   const size = Math.max(1, Math.min(1800, Math.round(Math.max(r.w, r.h))))
@@ -166,11 +167,7 @@ export function noteData(
 }
 export async function comparisonProject(text: string) {
   const p = await readStored(text)
-  const prefix = uid() + '-'
-  for (const a of [p, ...(p.clips ?? [])])
-    for (const l of a.layers) if (l.image) l.image.asset = prefix + l.image.asset
-  p.assets = Object.fromEntries(Object.entries(p.assets).map(([id, src]) => [prefix + id, src]))
-  return prepare(p)
+  return prepare(namespace(p))
 }
 export function prettyRect(r: Rect) {
   return 'X ' + r.x + ' · Y ' + r.y + '　' + r.w + ' × ' + r.h

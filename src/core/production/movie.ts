@@ -25,16 +25,45 @@ import {
   type TransparentFrame,
 } from './video'
 import { combineRow, type LayerReuse } from '../ink/workload'
+import { Evidence, replayable } from './segment-proof'
+import { shareWindows } from '../ink/panel-archive'
 
 export type MovieStats = {
   encoded: string[]
   reused: string[]
   segments?: { shot: string; from: number; to: number; reused: boolean }[]
   warnings?: string[]
+  emptySummary?: { segments: number; skipped: number; missing: number }
   localPrograms?: (LayerReuse & { shot: string })[]
 }
 type Range = { row?: Segment; start: number; length: number }
 type Plan = Range & { key: string; hit: boolean; job: FrameJob }
+export type SegmentPlan = {
+  shot: string
+  name: string
+  from: number
+  to: number
+  filmFrom: number
+  filmTo: number
+  reused: boolean
+  reasons: string[]
+  changed: string[]
+}
+export type RenderPlan = {
+  segments: SegmentPlan[]
+  encodeFrames: number
+  reuseFrames: number
+  encoded: string[]
+  reused: string[]
+}
+type Probe = {
+  key: string
+  hit: boolean
+  transparent?: TransparentFrame
+  reasons: string[]
+  changed: string[]
+  verify?: string[]
+}
 const time = (p: Project, o: Options, i: number) => (o.start ?? 0) + (i * p.fps) / o.fps
 function spans(p: Project, o: Options) {
   const list: Range[] = []
@@ -76,6 +105,9 @@ function recipe(p: Project) {
     height: p.height,
     background: p.background,
     images: [...images].map((k) => [k, p.assets[k], p.tileNames?.[k]]),
+    voices: b?.voices
+      ?.filter((v) => needed.has(v.clip))
+      .map((v) => [v.clip, v.speaker, v.from, v.values, v.closed]),
     clips: [...needed].map((k) => [k, b?.rigs?.[k], b?.cameras[k], f?.beats[k], f?.songStarts?.[k]]),
     layers: b?.effects?.filter((v) => needed.has(v.clip)),
     turns: b?.turns?.filter((v) => needed.has(v.clip)),
@@ -93,7 +125,7 @@ function signature(p: Project, o: Options, r: Range, job: FrameJob) {
     f = root.production?.flat
   const pipe = job.pipeline
   const attrs = {
-    engine: 10,
+    engine: 11,
     fast: !!o.fast,
     kind: o.kind,
     w: o.w,
@@ -116,6 +148,13 @@ function signature(p: Project, o: Options, r: Range, job: FrameJob) {
     grade: f?.grades.filter((g) => (g.shot ? g.shot === s?.id : g.clip === (s?.clip ?? clipID(p)))),
     film: r.row ? filmCacheKey(root, r.row, job.movieStart - job.start / job.clock) : f?.film,
     language: job.language,
+    panelClock: (
+      s?.external
+        ? s.external.usesFilmFrames
+        : clipProject(root, s?.clip).layers.some((l) => l.live?.panel?.clock === 'film')
+    )
+      ? job.movieStart
+      : undefined,
     captions: job.language !== 'none' ? f?.subtitles : undefined,
   }
   const options = s && {
@@ -142,7 +181,7 @@ function signature(p: Project, o: Options, r: Range, job: FrameJob) {
   const base = clipProject(root, s?.clip)
   // Never sample a program just to look up a cached shot.
   if (base.layers.some((l) => l.live) || base.production?.flat)
-    return cacheDescription({ attrs, options, phase: job.start, source: recipe(base) })
+    return cacheDescription({ attrs, options, phase: job.start, active: clipID(base), source: recipe(base) })
   const table: unknown[] = [],
     ids = new Map<unknown, number>()
   function ref(item: unknown) {
@@ -247,9 +286,9 @@ async function payload(p: Project, r: Plan) {
       layers: [],
       clips: root.clips?.map((c) => ({ ...c, audio: undefined, layers: [] })),
     }
-    return JSON.stringify({ root: shell, external: stripped(await readScene(root, e)) })
+    return JSON.stringify({ root: shell, external: shareWindows(stripped(await readScene(root, e))) })
   }
-  return JSON.stringify({ root: stripped(root) })
+  return JSON.stringify({ root: shareWindows(stripped(root)) })
 }
 async function plannedRanges(p: Project, o: Options, pipe: Pipeline) {
   const shots = spans(p, o),
@@ -282,10 +321,7 @@ async function plannedRanges(p: Project, o: Options, pipe: Pipeline) {
   }
   return list
 }
-async function attempt(p: Project, o: Options, write: Sink, report: Notify, pipe: Pipeline) {
-  const start = performance.now(),
-    raster = emptyReport()
-  const stages = { preflight: 0, paintEncode: 0, assemble: 0, setup: 0 }
+async function inspectSegments(p: Project, o: Options, report: Notify, pipe: Pipeline, preview: boolean) {
   const movie = window.lilt!.movie,
     base = { kind: o.kind, fps: o.fps }
   const list = await plannedRanges(p, o, pipe),
@@ -296,31 +332,64 @@ async function attempt(p: Project, o: Options, write: Sink, report: Notify, pipe
     all: Plan[] = [],
     planned = new Set<string>()
   const transparency = new Map<string, TransparentFrame>()
+  const segments: SegmentPlan[] = []
   let completed = 0
   for (const [i, r] of list.entries()) {
     const job = parameters(p, o, r, pipe),
       id = r.row?.shot.id ?? clipID(p)
-    report((0.02 * i) / list.length, '核对 ' + job.name)
+    const weight = preview ? 1 : 0.02
+    report((weight * i) / list.length, '核对 ' + job.name)
     const root = viewOf(p)?.root ?? p
     if (root.production?.flat?.film && r.row?.shot.external) await prepareEditing(r.row.shot.external, root)
-    const meta = (await movie(
-      'start',
-      {
-        ...base,
-        frames: r.length,
-        fresh: o.fresh,
-        w: o.w,
-        h: o.h,
-        encoder: pipe.encoder,
-        quality: pipe.quality,
-        format: pipe.format,
-      },
-      signature(p, o, r, job),
-    )) as { key: string; hit: boolean; transparent?: TransparentFrame }
+    if (!r.row?.shot.external) job.track = replayable(clipProject(root, r.row?.shot.clip))
+    const identity = signature(p, o, r, job)
+    const options = {
+      ...base,
+      track: job.track,
+      slot: JSON.stringify([root.production?.id ?? root.name, id, job.start, job.language, o.kind]),
+      frames: r.length,
+      fresh: o.fresh,
+      w: o.w,
+      h: o.h,
+      encoder: pipe.encoder,
+      quality: pipe.quality,
+      format: pipe.format,
+    }
+    const call = async (proof?: Record<string, string>) =>
+      (await movie(preview ? 'probe' : 'start', { ...options, proof }, identity)) as Probe
+    let meta = await call()
+    if (meta.verify) {
+      const evidence = new Evidence(meta.verify)
+      const proof = await evidence.check(
+        p,
+        r.length,
+        (frame) => time(p, o, r.start + frame),
+        (frame) =>
+          report(
+            (weight * (i + frame / r.length)) / list.length,
+            '验证局部改动 · ' + job.name,
+            frame,
+            r.length,
+          ),
+      )
+      meta = await call(proof ?? {})
+    }
+    if (!meta.key) throw Error('镜头缓存状态已变化，请重新检查')
     if (meta.transparent) transparency.set(meta.key, meta.transparent)
     const item = { ...r, ...meta, job }
     all.push(item)
     const reused = meta.hit || planned.has(meta.key)
+    segments.push({
+      shot: id,
+      name: job.name,
+      from: r.start,
+      to: r.start + r.length,
+      filmFrom: job.movieStart * job.clock,
+      filmTo: (job.movieStart + r.length / job.fps) * job.clock,
+      reused,
+      reasons: !meta.hit && reused ? ['shared'] : meta.reasons,
+      changed: meta.changed,
+    })
     segmentsDone.push({ shot: id, from: item.start, to: item.start + item.length, reused })
     byShot.set(id, (byShot.get(id) ?? true) && reused)
     if (reused) completed += item.length
@@ -331,6 +400,29 @@ async function attempt(p: Project, o: Options, write: Sink, report: Notify, pipe
   }
   for (const [id, hit] of byShot) (hit ? stats.reused : stats.encoded).push(id)
   if (list.length > byShot.size) stats.segments = segmentsDone
+  o.renderPlan = {
+    segments,
+    encodeFrames: o.frames - completed,
+    reuseFrames: completed,
+    encoded: stats.encoded,
+    reused: stats.reused,
+  }
+  return { stats, segmentsDone, todo, all, transparency, completed }
+}
+export async function planMovie(p: Project, o: Options, report: Notify) {
+  if (!window.lilt || !['mp4', 'mov'].includes(o.kind)) throw Error('重渲预估仅用于桌面版 MP4 / MOV')
+  const pipe = await decide(o)
+  await inspectSegments(p, o, report, pipe, true)
+  return o.renderPlan!
+}
+async function attempt(p: Project, o: Options, write: Sink, report: Notify, pipe: Pipeline) {
+  const start = performance.now(),
+    raster = emptyReport()
+  const stages = { preflight: 0, paintEncode: 0, assemble: 0, setup: 0 }
+  const movie = window.lilt!.movie
+  const planned = await inspectSegments(p, o, report, pipe, false)
+  const { stats, segmentsDone, todo, all, transparency } = planned
+  let { completed } = planned
   const slots = Math.min(todo.length, pipe.jobs)
   const pids = new Set<number>()
   const inProgress = new Map<string, number>()
@@ -407,7 +499,7 @@ async function attempt(p: Project, o: Options, write: Sink, report: Notify, pipe
       if (transparent) transparency.set(key, transparent)
       store(item.row?.shot.id ?? clipID(p), result)
       const seal = performance.now()
-      await movie('seal', { key, transparent })
+      await movie('seal', { key, transparent, proof: result.proof })
       stages.paintEncode += (performance.now() - seal) / 1000
       inProgress.delete(key)
       completed += length
@@ -427,11 +519,30 @@ async function attempt(p: Project, o: Options, write: Sink, report: Notify, pipe
     release()
   }
   if (fault) throw fault
+  const empty = { segments: 0, skipped: 0, missing: 0 }
+  const missing = new Map<string, { from: number; count: number }>()
   for (const row of stats.localPrograms ?? []) {
-    if (!row.declared && segmentsDone.filter((q) => q.shot === row.shot).every((q) => !q.reused))
-      notices.add(row.shot + ' · ' + row.layer + '：输出段没有图形、接点或标记')
+    empty.skipped += row.skipped
+    empty.missing += row.missing
+    if (row.missing && row.firstMissing !== undefined) {
+      const item = missing.get(row.layer) ?? { from: Infinity, count: 0 }
+      item.count += row.missing
+      item.from = Math.min(item.from, row.firstMissing)
+      missing.set(row.layer, item)
+    } else if (
+      !row.declared &&
+      !row.skipped &&
+      segmentsDone.filter((q) => q.shot === row.shot).every((q) => !q.reused)
+    )
+      empty.segments++
   }
-  if (notices.size) stats.warnings = [...notices]
+  if (empty.segments || empty.skipped || empty.missing) stats.emptySummary = empty
+  if (missing.size)
+    stats.warnings = [...missing].map(
+      ([id, m]) => id + '：出场窗内有 ' + m.count + ' 次采样为空，首处 F' + Number(m.from.toFixed(3)),
+    )
+  if (empty.segments) notices.add(empty.segments + ' 个程序层镜段没有图形、接点或标记（已汇总）')
+  if (notices.size) stats.warnings = [...(stats.warnings ?? []), ...notices]
   const mixStart = performance.now()
   report(0.958, '混音与拼接 · 复用 ' + stats.reused.length + ' 镜', o.frames, o.frames)
   const warned = new Set<string>()
@@ -456,6 +567,17 @@ async function attempt(p: Project, o: Options, write: Sink, report: Notify, pipe
   const audioView = o.silent ? undefined : await soundView(p)
   const audio = audioView && exportAudio(audioView)
   const info = audio && audioView && (await mixLevels(audioView))
+  if (o.waveRequest) {
+    if (!audio) throw Error('没有可旁交的声音，请先启用音轨')
+    const { matchWave } = await import('./pcm')
+    o.wave = await matchWave(audio, (o.start ?? 0) / p.fps, {
+      ...o.waveRequest,
+      sourceFps: p.fps,
+      firstFrame: Number((all[0].job.movieStart * p.fps).toFixed(8)),
+      frames: o.frames,
+      fps: o.fps,
+    })
+  }
   o.audioReport = info
     ? {
         ...info,
@@ -469,15 +591,16 @@ async function attempt(p: Project, o: Options, write: Sink, report: Notify, pipe
   const { size: total, receipt } = (await movie(
     'assemble',
     {
-      ...base,
+      kind: o.kind,
+      fps: o.fps,
       segments,
       language: o.language,
       scope: partial ? 'range' : selection?.film ? 'film' : selection?.shot ? 'shot' : 'action',
       frames: o.frames,
       audioBitrate: o.audioBitrate,
-      offset: (audio?.offset ?? 0) + (o.start ?? 0) / p.fps,
+      offset: o.wave ? 0 : (audio?.offset ?? 0) + (o.start ?? 0) / p.fps,
     },
-    audio?.data,
+    o.wave?.data ?? audio?.data,
   )) as { size: number; receipt: string }
   let n = 0
   while (n < total) {

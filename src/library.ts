@@ -179,6 +179,7 @@ async function publish(source: Project, o: Options, external = false) {
     fps: q.fps,
     active: clipID(q),
     audible: soundAvailable(data),
+    usesFilmFrames: q.layers.some((l) => l.live?.panel?.clock === 'film') || undefined,
     keywords: [
       ...new Set(
         [

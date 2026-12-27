@@ -212,9 +212,14 @@ function Editor({
   const [asset, setAsset] = useState('')
   const [seq, sequence] = useState(!!pr?.sequence)
   const [fixed, freeze] = useState(!!pr?.static)
+  const [windows, setWindows] = useState(
+    pr?.appearance?.ranges.map((r) => r.from + '-' + r.to).join(', ') ?? '',
+  )
+  const [skip, setSkip] = useState(!!pr?.appearance?.skipOutside)
   const [upgrade, changeAPI] = useState(false)
   const modern = !pr || pr.api === 3 || upgrade
   const [bank, glyphs] = useState(pr?.glyphs?.text ?? '')
+  const [appendGlyphs, append] = useState(true)
   const [font, setFont] = useState(pr?.glyphs?.font ?? 'msyhbd.ttc')
   const [fallback, substitute] = useState(pr?.glyphs?.fallback ?? '')
   const [weight, bold] = useState(pr?.glyphs?.weight)
@@ -261,13 +266,22 @@ function Editor({
         if (!k || !n || !Number.isFinite(Number(n))) throw Error('参数写成 名称=数值，每行一个')
         init[k] = Number(n)
       }
+      const ranges = windows.trim()
+        ? windows.split(/[,，;；]/).map((text) => {
+            const pair = text.trim().match(/^(\d+(?:\.\d+)?)\s*[-–~～]\s*(\d+(?:\.\d+)?)$/)
+            if (!pair) throw Error('出场窗请写成 12-48, 80-96，结束帧不含在内')
+            return { from: Number(pair[1]), to: Number(pair[2]) }
+          })
+        : []
       const saved = await dispatchAsync({
         op: 'program',
         ...dest,
         code,
+        appearance: ranges.length ? { ranges, skipOutside: skip } : pr?.appearance ? null : undefined,
         sequence: seq,
         static: fixed || pr?.static ? fixed : undefined,
         ...(modern && {
+          appendGlyphs: appendGlyphs && !!bank && !!pr?.glyphs,
           override: override || pr?.override ? override.split(/[，,\s]+/).filter(Boolean) : undefined,
           glyphs: bank
             ? pr?.glyphs?.text === bank &&
@@ -388,6 +402,18 @@ function Editor({
                     if (v) sequence(false)
                   }}
                 />
+                <Fold title={windows.trim() ? '出场窗 · ' + windows : '出场窗'}>
+                  <label className="inkBlock">
+                    动作帧范围 · 不含结束帧
+                    <input
+                      value={windows}
+                      placeholder="12-48, 80-96"
+                      onChange={(e) => setWindows(e.target.value)}
+                    />
+                  </label>
+                  <Toggle label="窗外无图形、接点或标记，允许跳算" value={skip} change={setSkip} />
+                  <small>留空不限制。顺序程序或有接点依赖时仍逐帧计算。</small>
+                </Fold>
                 {pr && pr.api !== 3 ? (
                   <>
                     <Toggle
@@ -404,6 +430,19 @@ function Editor({
                 )}
                 {modern && (
                   <Fold title={bank ? '程序字库 · ' + [...new Set(bank)].length + ' 字' : '程序字库'}>
+                    {pr?.glyphs && (
+                      <Toggle label="保留原字库，仅增补缺字" value={appendGlyphs} change={append} />
+                    )}
+                    {pr?.glyphs?.outlines.some((g) => g.fallback) && (
+                      <small>
+                        替代字体：
+                        {pr.glyphs.outlines
+                          .filter((g) => g.fallback)
+                          .slice(0, 8)
+                          .map((g) => g.char + ' → ' + g.fallback)
+                          .join('，')}
+                      </small>
+                    )}
                     <label className="inkBlock">
                       需要的字
                       <input value={bank} onChange={(e) => glyphs(e.target.value)} placeholder="文字" />

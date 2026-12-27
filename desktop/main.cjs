@@ -231,8 +231,8 @@ else {
       'reveal',
     ])
       actions[k] = files[k].bind(files)
-    actions.finish = async (cancel, receipt) => {
-      const output = await files.finish(cancel)
+    actions.finish = async (cancel, receipt, wave) => {
+      const output = await files.finish(cancel, wave)
       if (output && !cancel && receipt) await movie.delivered(receipt)
       return output
     }

@@ -16,6 +16,7 @@ import { importSound, lips, dispatch } from '../../production'
 import { get, notify, problem } from '../../studio'
 import { Btn, Num, Select } from '../parts'
 import { Field, LayerChoice, Layout, Section, useDesk } from './Workspace'
+import { VoiceTrack } from './VoiceTrack'
 
 const trackList = Object.entries(lanes) as [Lane, string][]
 function Peaks({ p, item }: { p: Project; item: SoundClip }) {
@@ -400,6 +401,9 @@ export function SoundPage() {
                   <Btn onClick={() => patch({ extend: true })}>延长动作至音频结尾</Btn>
                 ))}
             </Section>
+          )}
+          {!scope.film && item?.lane === 'dialogue' && (
+            <VoiceTrack key={item.id} p={p} source={item} time={time} />
           )}
           {!scope.film && (
             <Mouth

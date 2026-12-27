@@ -204,6 +204,8 @@ export function sizeCanvas(c: HTMLCanvasElement, w: number, h: number) {
 }
 type Painter = (c: CanvasRenderingContext2D, m: Matrix) => void
 let standardBuffer: HTMLCanvasElement, precisionBuffer: HTMLCanvasElement
+let nesting = 0
+const nestedBuffers: HTMLCanvasElement[] = []
 let shader: ReturnType<typeof gpu>
 let initialized = false
 let softwareOnly = false
@@ -224,7 +226,12 @@ export function composite(
   paint: Painter,
 ) {
   const high = isFloat(c)
-  const helper = high ? (precisionBuffer ??= canvas(1, 1)) : (standardBuffer ??= canvas(1, 1))
+  // A deformed panel can itself contain moving, translucent layers.
+  const helper = nesting
+    ? (nestedBuffers[2 * nesting + Number(high)] ??= canvas(1, 1))
+    : high
+      ? (precisionBuffer ??= canvas(1, 1))
+      : (standardBuffer ??= canvas(1, 1))
   function draw(x: number, y: number, w: number, h: number) {
     const mat: Matrix = [m[0], m[1], m[2], m[3], m[4] - x, m[5] - y]
     const p = patch(fields, mat, w, h)
@@ -255,7 +262,12 @@ export function composite(
     buffer.clearRect(0, 0, sw, sh)
     mat[4] -= p.sx
     mat[5] -= p.sy
-    paint(buffer, mat)
+    nesting++
+    try {
+      paint(buffer, mat)
+    } finally {
+      nesting--
+    }
     let source = helper
     if (p.data.length) {
       if (!initialized && !high && !softwareOnly) {

@@ -15,6 +15,7 @@ import {
 } from './model'
 import { value } from './motion'
 import { editCel } from './morph'
+import { panelPose, panelReading } from './ink/panel-data'
 
 export function current(p: Project): Clip {
   const { frames, fps, loop, layers, audio, markers, range } = p
@@ -52,6 +53,25 @@ export function uniqueAction(p: Project, name: string) {
 }
 export function duplicateClip(p: Project, name: string, t: number, still: boolean) {
   const c = structuredClone(current(p))
+  for (const [i, l] of c.layers.entries()) {
+    const pane = l.live?.panel
+    if (!pane) continue
+    const original = p.layers[i].live!.panel!
+    // Share the immutable, already decoded source; only controls belong to
+    // the new action. A held take also freezes the current local camera.
+    pane.source = original.source
+    pane.back = original.back
+    if (!still) continue
+    const pose = panelPose(original, t, p.fps)
+    if (!pose) l.visible = false
+    const { f, camera, turn, curl } = panelReading(original, t, p.fps)
+    pane.from = 0
+    delete pane.to
+    pane.clock = 'action'
+    pane.timeKeys = [{ frame: 0, source: Math.min(original.source.frames - 1, f) }]
+    pane.camera = [{ frame: 0, ...camera }]
+    if (pane.paper) pane.paper.keys = [{ frame: 0, turn, curl }]
+  }
   c.action = {
     id: uid(),
     name: uniqueAction(p, name),

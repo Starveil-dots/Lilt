@@ -122,7 +122,7 @@ export const pen3 = String.raw`
   }
   function measure(g){
     const [x,y,r,b]=g.bounds
-    if(r>x&&b>y)c.letter(g.char,x,y,r-x,b-y)
+    if(r>x&&b>y)c.letter(g.char,x,y,r-x,b-y,shapes.length)
   }
   registerGlyph=(p)=>{const g=letterPath.get(pathstr(p));if(g)measure(g)}
   c.text=(text,x,y,size=64,color=s.fillStyle,tracking=0)=>{
@@ -133,7 +133,9 @@ export const pen3 = String.raw`
       const g=glyph(ch)
       if(g.path){
         c.save();c.translate(num(x)+advance,num(y));c.scale(k)
-        if(!letterPath.has(g.path))measure(g)
+        // Only an emitted path owns a stroke index. Invisible text must
+        // not claim the next drawing as its glyph.
+        letterPath.set(g.path,g)
         emit(g.path,{fill:color})
         c.restore()
       }

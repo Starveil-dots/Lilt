@@ -77,6 +77,8 @@ export function namespace(p: Project, prefix = uid() + '-') {
     if (c.audio) c.audio.id = prefix + c.audio.id
   }
   for (const sound of p.production?.audio ?? []) sound.sound = prefix + sound.sound
+  for (const voice of [...(p.production?.voices ?? []), ...(p.production?.mouths ?? [])])
+    if (voice.recording) voice.recording.sound = prefix + voice.recording.sound
   const rename = <V>(m: Record<string, V>) =>
     Object.fromEntries(Object.entries(m).map(([k, v]) => [prefix + k, v]))
   p.assets = rename(p.assets)

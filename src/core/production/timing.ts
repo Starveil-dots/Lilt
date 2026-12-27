@@ -19,6 +19,7 @@ import { clipID, book } from './data'
 import { cameraTracks, rigTracks } from './relations'
 import { rigOf } from './rig'
 import { retimeStrip } from './strip-time'
+import { shiftVoices } from './live-time'
 import { splitAt, cropTrack } from './curves'
 
 export const timingCommand = z.strictObject({
@@ -108,6 +109,7 @@ export function editTiming(p: Project, c: TimingCommand) {
     return t + to - from
   }
   let moved = 0
+  const recheckAppearance: string[] = []
   const boundTime = (
     a: { from: number; to?: number; fromWhen?: Cue; toWhen?: Cue },
     from: number,
@@ -228,6 +230,30 @@ export function editTiming(p: Project, c: TimingCommand) {
     l.cells = group.sort((a, b) => a.t - b.t)
     allTracks(l).forEach((tr) => adjustTrack(tr))
     const live = l.live
+    if (live?.program?.appearance?.skipOutside) {
+      live.program.appearance.skipOutside = false
+      recheckAppearance.push(l.id)
+    }
+    const panel = live?.panel
+    if (panel?.clock === 'action') {
+      const keys = <T extends { frame: number }>(rows: T[]) =>
+        adjust(rows.map((k) => ({ t: k.frame, key: k }))).map((v) => ({ ...v.key, frame: v.t }))
+      panel.timeKeys = keys(panel.timeKeys)
+      panel.camera = keys(panel.camera)
+      if (panel.paper) {
+        panel.paper.keys = keys(panel.paper.keys)
+        if (!panel.paper.keys.length) delete panel.paper
+      }
+      if (delta) {
+        if (panel.from) panel.from = shift(panel.from)
+        if (panel.to !== undefined) panel.to = shift(panel.to)
+        if (panel.from >= (panel.to ?? newLength)) {
+          l.visible = false
+          panel.from = 0
+          delete panel.to
+        }
+      }
+    }
     if (live?.clipKeys) live.clipKeys = adjust(live.clipKeys)
     if (live?.cards?.length) {
       const source = live.cards
@@ -313,6 +339,7 @@ export function editTiming(p: Project, c: TimingCommand) {
               : [{ ...item, from: Math.min(start, end) / p.fps, to: Math.max(start, end) / p.fps }]
           })
         }
+    shiftVoices(p, clip, shift)
     for (const sound of b?.audio ?? []) if (sound.clip === clip) sound.start = shift(sound.start)
     p.markers = (p.markers ?? []).filter((m) => !(mode === 'cut' && selected(m.time)))
     for (const m of p.markers) m.time = shift(m.time)
@@ -359,5 +386,12 @@ export function editTiming(p: Project, c: TimingCommand) {
   }
   p.frames = newLength
   if (!moved && !adding && mode !== 'scale' && mode !== 'cut') throw Error('选区里没有可调整的画格或关键帧')
-  return { moved, layers: layers.length, frames: newLength }
+  return {
+    moved,
+    layers: layers.length,
+    frames: newLength,
+    ...(recheckAppearance.length
+      ? { recheckAppearance, warning: '已暂停窗外跳算，请核对调时后的出场窗：' + recheckAppearance.join('、') }
+      : {}),
+  }
 }

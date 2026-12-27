@@ -15,7 +15,17 @@ import {
   cancelDrawing,
 } from './studio'
 import { bridgeReady, flushBackground } from './io'
-import { runJob, jobStatus, abortJob, type WorkProgress } from './remote-work'
+import {
+  runJob,
+  jobStatus,
+  markDesktop,
+  abortJob,
+  busyError,
+  WorkError,
+  readTurn,
+  wakeReads,
+  type WorkProgress,
+} from './remote-work'
 import { cueBrief } from './core/ink/briefing'
 import { productionRequest, importSound, modelCommands } from './production'
 import { productionView, shotFrame, type Scope } from './core/production/cuts'
@@ -59,6 +69,7 @@ import { create } from 'zustand'
 import { z } from 'zod'
 import { type Sink } from './core/png'
 import { exportTo, settings } from './core/export'
+import { scopedImage, hitStack } from './core/production/review-lens'
 
 type Settings = {
   provider: AiJob['provider']
@@ -415,6 +426,8 @@ async function liveNotes(req: RemoteRequest, onCancel?: (fn: () => void) => void
 
 const resolution = z.int().positive().optional()
 const renderSpec = z.strictObject({
+  wav: z.boolean().optional(),
+  plan: z.boolean().optional(),
   embed: z.boolean().optional(),
   gzip: z.boolean().optional(),
   mode: z.enum(['auto', 'cpu', 'gpu']).optional(),
@@ -451,7 +464,7 @@ async function renderRequest(
   onCancel?: (fn: (reason?: string) => void) => void,
   notifyWork?: (p: WorkProgress) => void,
 ) {
-  const { time, revision } = get(),
+  const { time, revision, documentId } = get(),
     spec = renderSpec.parse(input),
     p = productionView(clipProject(get().p, action), { ...scope, language: spec.language ?? scope.language })
   if ((scope.film || scope.shot || scope.raw) && ['lilt', 'game'].includes(spec.kind))
@@ -485,6 +498,11 @@ async function renderRequest(
   o.language = spec.language
   o.assembled = spec.assembled
   o.silent = spec.silent
+  if (spec.wav) {
+    if (!['mp4', 'mov'].includes(spec.kind) || spec.silent || !spec.assembled)
+      throw Error('WAV 旁交需要有声 MP4 / MOV')
+    o.waveRequest = { documentId, revision, version: get().info?.version ?? '' }
+  }
   if (spec.audioBitrate !== undefined && o.kind !== 'mp4') throw Error('AAC 码率仅用于 MP4')
   o.audioBitrate = spec.audioBitrate
   o.fresh = spec.fresh
@@ -516,6 +534,22 @@ async function renderRequest(
   o.columns = spec.columns ?? 0
   o.pad = spec.pad ?? 0
   o.pageSize = spec.page ?? Math.max(4096, o.w + 2 * o.pad, o.h + 2 * o.pad)
+  if (spec.plan) {
+    return runJob('plan', o.frames, onCancel, notifyWork, async (report) => {
+      const { planMovie } = await import('./core/production/movie')
+      const plan = await planMovie(p, o, report)
+      return {
+        documentId,
+        revision,
+        kind: o.kind,
+        width: o.w,
+        height: o.h,
+        frames: o.frames,
+        plan,
+        cache: o.stats,
+      }
+    })
+  }
   return runJob(
     'render',
     ['png', 'svg'].includes(o.kind) ? 1 : o.frames,
@@ -542,9 +576,11 @@ async function renderRequest(
         return {
           revision,
           kind: o.kind,
+          documentId,
+          plan: o.renderPlan,
           receipt: o.receipt,
           warnings: o.warnings,
-          audio: o.audioReport,
+          audio: o.wave ? { ...o.audioReport, data: o.wave.data, wave: o.wave.meta } : o.audioReport,
           cache: o.stats,
           video: o.video,
           width: o.w,
@@ -566,6 +602,12 @@ const sheetSpec = z.object({
   hold: z.number().positive(),
   inset: z.int().nonnegative(),
 })
+useStudio.subscribe((state, previous) => {
+  if (state.busy !== previous.busy)
+    markDesktop(state.busy ? (state.modal === 'export' ? 'desktop-render' : 'editor') : undefined)
+  if (previous.busy && !state.busy) queueMicrotask(wakeReads)
+})
+
 export async function remote(
   req: RemoteRequest,
   write: Sink,
@@ -573,6 +615,28 @@ export async function remote(
   notifyWork?: (p: WorkProgress) => void,
 ) {
   if (!get().linked && window.lilt) await bridgeReady
+  const dispatch = () => handleRequest(req, write, onCancel, notifyWork)
+  try {
+    if (
+      ['frames', 'hit'].includes(req.cmd) ||
+      (['frame', 'compare'].includes(req.cmd) && req.waitSeconds !== undefined)
+    )
+      return await readTurn(get, req, req.waitSeconds ?? 10, onCancel, dispatch)
+    return await dispatch()
+  } catch (e) {
+    // Electron's context bridge drops custom Error fields. Return a small,
+    // explicit error envelope to the preload instead of losing the task ID.
+    if (e instanceof WorkError) return { liltFailure: { error: e.message, details: e.details } }
+    throw e
+  }
+}
+
+async function handleRequest(
+  req: RemoteRequest,
+  write: Sink,
+  onCancel?: (fn: (reason?: string) => void) => void,
+  notifyWork?: (p: WorkProgress) => void,
+) {
   const s = get()
   if (!s.linked) throw Error('本机 AI 连接已暂停')
   const state = (action?: string, layers?: string[]) => {
@@ -627,14 +691,18 @@ export async function remote(
     }
   }
   if (req.cmd === 'abort') return abortJob(req.id)
+  if (s.busy && ['apply', 'edit', 'revert', 'open', 'merge', 'new'].includes(req.cmd))
+    throw busyError(s.modal === 'export' ? 'desktop-render' : 'editor')
+  if (req.cmd === 'cache' && (req.payload as { action?: string })?.action === 'delivered')
+    return window.lilt!.movie('cache', req.payload)
   if (
     jobStatus().busy &&
     ['stop', 'render', 'check', 'new', 'open', 'compare', 'cache', 'frames'].includes(req.cmd)
   )
-    throw Error('已有导出或检查正在进行，请先用 status 查看进度，或用 abort 停止任务')
+    throw busyError('editor', req.cmd === 'compare' || req.cmd === 'frames')
   if (req.cmd === 'stop') return flushBackground()
   if (req.cmd === 'cache') {
-    if (s.busy) throw Error('请等待当前导出完成再管理缓存')
+    if (s.busy) throw busyError()
     return window.lilt!.movie('cache', req.payload)
   }
   if (req.cmd === 'state') return state(req.action, req.layers)
@@ -771,6 +839,10 @@ export async function remote(
     return productionRequest({ ...req, cmd: 'edit', name: undefined, payload })
   }
   if (['edit', 'query', 'library', 'revert'].includes(req.cmd)) {
+    if (req.cmd === 'edit' && req.guard !== undefined)
+      return runJob('guard', 1, onCancel, notifyWork, (report, reason) =>
+        productionRequest(req, () => !!reason(), report),
+      )
     let cancelled = false
     onCancel?.(() => {
       cancelled = true
@@ -784,51 +856,69 @@ export async function remote(
   const project = draft ? drawingEnd(draft.drawing).p : req.combined ? combined(s.p, s.revision, s.team) : s.p
   const base = clipProject(project, req.cmd === 'action' ? undefined : req.action)
   const p =
-    !req.project && ['frame', 'frames', 'media', 'check'].includes(req.cmd) ? productionView(base, req) : base
+    !req.project && ['frame', 'frames', 'hit', 'media', 'check'].includes(req.cmd)
+      ? productionView(base, req)
+      : base
+  if (req.cmd === 'hit') {
+    const at = req.time ?? (req.film || req.shot ? 0 : s.time)
+    return runJob('hit', 1, onCancel, notifyWork, async (_, reason) => ({
+      documentId: s.documentId,
+      revision: s.revision,
+      ...(await hitStack(p, at, req.payload, s.records, () => !!reason())),
+    }))
+  }
   if (req.cmd === 'frame') {
     const t = req.time ?? (draft ? drawingEnd(draft.drawing).time : req.film || req.shot ? 0 : s.time),
       m = req.max ?? 1440
     if (t < 0 || t >= p.frames) throw Error('帧号 ' + t + ' 超界，有效范围 0 ≤ 帧号 < ' + p.frames)
     if (!Number.isFinite(t) || !Number.isFinite(m) || m < 1 || m > 8192)
       throw Error('预览边长 1–8192；完整大图请用分块导出')
-    await readyFrame(p, t)
-    const l = req.layer ? layerBy(shotFrame(p, t).p, req.layer) : undefined
+    const capture = async (stopped: () => boolean) => {
+      await readyFrame(p, t)
+      const l = req.layer ? layerBy(shotFrame(p, t).p, req.layer) : undefined
+      const f = await workload('transient').sample(
+        p,
+        t,
+        () => requireFrame(p, t),
+        t,
+        () => {
+          if (stopped()) throw Error('已取消取图')
+        },
+      )
+      if (stopped()) throw Error('已取消取图')
+      const c = scopedImage(f.p, f.t, m, l?.id, req.region, req.ink)
+      const sourceWidth = req.region?.[2] ?? p.width,
+        sourceHeight = req.region?.[3] ?? p.height
+      return {
+        documentId: s.documentId,
+        revision: s.revision,
+        width: c.width,
+        height: c.height,
+        sourceWidth,
+        sourceHeight,
+        scale: c.width / sourceWidth,
+        scaleY: c.height / sourceHeight,
+        resized: sourceWidth !== c.width || sourceHeight !== c.height,
+        ...(req.max !== undefined &&
+          !req.region &&
+          m > Math.max(p.width, p.height) && { warning: '已按舞台原尺寸输出，要放大请用 render --width' }),
+        time: t,
+        png: c.toDataURL('image/png').split(',')[1],
+      }
+    }
+    if (req.waitSeconds !== undefined)
+      return runJob('frame', 1, onCancel, notifyWork, (_, reason) => capture(() => !!reason()))
     let cancelled = false
     onCancel?.(() => {
       cancelled = true
     })
-    const f = await workload('transient').sample(
-      p,
-      t,
-      () => requireFrame(p, t),
-      t,
-      () => {
-        if (cancelled) throw Error('已取消取图')
-      },
-    )
-    const c = snapshot(f.p, f.t, m, l?.id, req.region)
-    const sourceWidth = req.region?.[2] ?? p.width,
-      sourceHeight = req.region?.[3] ?? p.height
-    return {
-      revision: s.revision,
-      width: c.width,
-      height: c.height,
-      sourceWidth,
-      sourceHeight,
-      scale: c.width / sourceWidth,
-      scaleY: c.height / sourceHeight,
-      resized: sourceWidth !== c.width || sourceHeight !== c.height,
-      ...(req.max !== undefined &&
-        !req.region &&
-        m > Math.max(p.width, p.height) && { warning: '已按舞台原尺寸输出，要放大请用 render --width' }),
-      time: t,
-      png: c.toDataURL('image/png').split(',')[1],
-    }
+    return capture(() => cancelled)
   }
   if (req.cmd === 'actions') return { active: current(s.p).action.id, actions: describeActions(s.p) }
   if (req.cmd === 'media')
     return {
       revision: s.revision,
+      documentId: s.documentId,
       fps: p.fps,
       frames: p.frames,
       composited: !!p.production,
@@ -846,7 +936,7 @@ export async function remote(
     tmp.getContext('2d')!.drawImage(im, x, y, w, h, 0, 0, w, h)
     return { width: w, height: h, png: tmp.toDataURL().split(',')[1], revision: s.revision }
   }
-  if (s.busy) throw Error('另一项导出或读取正在进行')
+  if (s.busy) throw busyError('editor', req.cmd === 'compare' || req.cmd === 'frames')
   // Read-only exports and QC use an immutable snapshot; an open preferences
   // window must not prevent the connected AI from inspecting the saved state.
   if (req.cmd === 'render') return renderRequest(req.render, write, req.action, req, onCancel, notifyWork)
@@ -864,7 +954,25 @@ export async function remote(
               progress,
               req.action,
             )
-      return { ...result, revision: s.revision, documentId: s.documentId }
+      return { ...result, revision: s.revision, documentId: s.documentId, language: req.language }
+    })
+  }
+  if (req.cmd === 'check' && req.contacts !== undefined) {
+    return runJob('contacts', 1, onCancel, notifyWork, async (progress, reason) => {
+      const { checkContacts } = await import('./core/production/contacts')
+      const options = z
+        .object({ montage: z.boolean().optional(), span: z.number().optional() })
+        .parse(req.payload ?? {})
+      const data = await checkContacts(
+        p,
+        req.contacts,
+        (...v) => {
+          if (reason()) throw Error('检查已取消')
+          progress(...v)
+        },
+        options,
+      )
+      return { documentId: s.documentId, revision: s.revision, ...data }
     })
   }
   if (req.cmd === 'check' && req.flat) {
@@ -967,7 +1075,7 @@ export async function remote(
     return { id: next.id, status: next.status, revision: get().revision }
   }
   if (req.cmd === 'action') {
-    if (req.name) createClip(req.name, !!req.still)
+    if (req.name) createClip(req.name, !!req.still, req.time)
     else if (req.action) switchClip(req.action, req.time ?? 0)
     else throw Error('请指定动作')
     return state()

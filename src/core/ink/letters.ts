@@ -5,6 +5,7 @@ import type { Glyph, SubTrack } from './schema'
 import { wires, wireCurves } from './cord'
 import { clipID } from '../production/data'
 import { viewOf, timeline } from '../production/cuts'
+import { traceLetters } from './trace'
 
 export type CaptionMode = 'zh' | 'en' | 'none'
 type Outline = Pick<Glyph, 'path' | 'advance' | 'bounds'>
@@ -226,6 +227,7 @@ export function lettering(p: Project, l: Layer, t: number, world: Map<string, Ma
   }
   l.cells = [{ t: 0, paths: [...edges, ...body] }]
   labelMarks.set(l, marks)
+  traceLetters(l, marks)
 }
 export function measuredLetters(p: Project, l: Layer, t: number) {
   const mat = transform(l, p, t)
@@ -285,6 +287,7 @@ export function captionTrack(p: Project, track: SubTrack, seconds: number) {
   if (!paths.length) return
   line.cells[0].paths = [...edges, ...paths]
   labelMarks.set(line, marks)
+  traceLetters(line, marks)
   return line
 }
 export function captionAt(source: Project, scene: Project, at: number, t: number) {

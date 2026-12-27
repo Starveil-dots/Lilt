@@ -38,6 +38,8 @@ import { openDesk, outputScope } from '../../production'
 import { Btn, Select, Num, Slider, Separator } from '../parts'
 import { Timing } from './Timing'
 import { CameraPage } from './Camera'
+import { Panels } from './Panels'
+import { Columns2 } from 'lucide-react'
 import { SoundPage } from './Sound'
 import { AudioLines } from 'lucide-react'
 import { LibraryPage } from './Library'
@@ -85,6 +87,7 @@ const inkPages = [
 const pages = [
   ['timing', '摄影表', Grid2X2, Timing],
   ['camera', '镜头', Camera, CameraPage],
+  ['panels', '分窗', Columns2, Panels],
   ['sound', '混音与口型', AudioLines, SoundPage],
   ['assets', '资产与角度', LibraryBig, LibraryPage],
   ['rig', '骨骼与网格', Bone, RigPage],

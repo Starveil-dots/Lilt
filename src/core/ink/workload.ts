@@ -11,6 +11,8 @@ import {
   standalone,
   evictions,
   seekSequence,
+  skipProgram,
+  onStage,
 } from './program'
 
 const capacity = 8 * 1024 * 1024
@@ -20,6 +22,10 @@ export type LayerReuse = {
   calculated: number
   calls: number
   declared: boolean
+  skipped: number
+  expected: number
+  missing: number
+  firstMissing?: number
   disk: number
   samples: number
   avgMs: number
@@ -49,6 +55,10 @@ export function combineRow(a: LayerReuse, b: LayerReuse) {
   a.samples += b.samples
   a.calls += b.calls
   a.declared ||= b.declared
+  a.skipped += b.skipped
+  a.expected += b.expected
+  a.missing += b.missing
+  if (b.firstMissing !== undefined) a.firstMissing = Math.min(a.firstMissing ?? Infinity, b.firstMissing)
   a.calculated += b.calculated
   a.reused += b.reused
   a.disk += b.disk
@@ -94,6 +104,7 @@ export function workload(usage?: 'transient') {
     if (cache && !cacheError) {
       const reads: Promise<void>[] = []
       for (const l of p.layers) {
+        if (l.live?.program?.appearance && skipProgram(p, l, samplingTime(p, l, t))) continue
         const slot = vectorSlot(p, l, shot)
         if (!slot) continue
         let found = directories.get(slot.token)
@@ -153,14 +164,21 @@ export function workload(usage?: 'transient') {
       const m = r.metrics
       const bytes = m?.bytes ?? 0,
         ms = m?.ms ?? 0
-      const reused = availableAt(r, epoch)
+      const reused = !r.skipped && availableAt(r, epoch)
+      const pr = l.live?.program
+      const expected = !!pr?.appearance && onStage(pr, samplingTime(p, l, t))
+      const declared = !!(r.all.length || Object.keys(r.points).length || Object.keys(r.stats).length)
       const row: LayerReuse = {
         layer: l.id,
         reused: reused ? 1 : 0,
-        calculated: reused ? 0 : 1,
+        calculated: reused || r.skipped ? 0 : 1,
         calls: calls.get(l.id) ?? 0,
         disk: mark?.disk && reused ? 1 : 0,
-        declared: !!(r.all.length || Object.keys(r.points).length || Object.keys(r.stats).length),
+        declared,
+        skipped: r.skipped ? 1 : 0,
+        expected: expected ? 1 : 0,
+        missing: expected && !declared ? 1 : 0,
+        ...(expected && !declared && { firstMissing: displayFrame }),
         samples: 1,
         avgMs: ms,
         maxMs: ms,
@@ -176,6 +194,7 @@ export function workload(usage?: 'transient') {
       else rows.set(l.id, row)
       if (
         !cache ||
+        r.skipped ||
         cacheError ||
         !mark?.directory ||
         mark.directory.writable === false ||

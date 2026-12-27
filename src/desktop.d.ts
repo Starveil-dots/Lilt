@@ -7,6 +7,9 @@ export type RemoteRequest = {
   layer?: string
   max?: number
   region?: number[]
+  ink?: unknown
+  guard?: unknown
+  contacts?: unknown
   full?: boolean
   detail?: boolean
   flat?: boolean
@@ -105,6 +108,7 @@ export interface LiltAPI {
   close(): void
   series(name?: string, subs?: { zh: string; en: string }): Promise<string | null>
   begin(o: {
+    wav?: boolean
     variant?: 'zh' | 'en' | 'none'
     assembled?: boolean
     name: string
@@ -115,7 +119,7 @@ export interface LiltAPI {
   }): Promise<string | null>
   append(chunk: Uint8Array): Promise<void>
   nextFrame(index: number): Promise<void>
-  finish(cancel: boolean, receipt?: string): Promise<string>
+  finish(cancel: boolean, receipt?: string, wave?: string): Promise<string>
   reveal(): Promise<void>
   ai(job: AiJob): Promise<string>
   onStrokes(handler: (id: string, operations: unknown[]) => void): () => void

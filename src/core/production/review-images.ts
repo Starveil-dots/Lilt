@@ -11,6 +11,13 @@ import { readyFrame, shotFrame, productionView, type Scope } from './cuts'
 import { requireFrame } from './evaluate'
 import { workload } from '../ink/workload'
 import { waitFrame } from '../png'
+import { inkPick, scopedImage } from './review-lens'
+import { fields, transform, value } from '../motion'
+import { localPaths } from '../morph'
+import { looks } from './look'
+import { finishes } from '../ink/grade'
+import { grids } from './rigmesh'
+import { drivesScene } from '../ink/program'
 type Progress = (n: number, stage: string, frame: number, total: number) => void
 const box = z.tuple([z.number(), z.number(), z.number().positive(), z.number().positive()])
 const frameOpt = z.object({
@@ -22,8 +29,10 @@ const frameOpt = z.object({
   cols: z.number().int().positive().optional(),
   region: box.optional(),
   layer: z.string().optional(),
+  ink: inkPick.optional(),
 })
 const compareOpt = frameOpt.extend({
+  allow: z.tuple([z.int().nonnegative(), z.int().positive()]).optional(),
   tolerance: z.number().nonnegative().max(255).default(0),
   exclude: z.array(box).default([]),
   sheet: z.boolean().optional(),
@@ -79,7 +88,7 @@ export async function sheet(p: Project, settings: unknown, progress: Progress, t
     await readyFrame(p, t)
     const f = await meter.sample(p, t, () => requireFrame(p, t))
     const layer = o.layer ? layerBy(shotFrame(p, t).p, o.layer).id : undefined
-    const tile = snapshot(f.p, f.t, Math.max(grid.cellWidth, grid.cellHeight), layer, region)
+    const tile = scopedImage(f.p, f.t, Math.max(grid.cellWidth, grid.cellHeight), layer, region, o.ink)
     grid.place(i, tile, titles?.[i] ?? 'F ' + t)
     progress((i + 1) / times.length, '绘制拼图', i + 1, times.length)
     if (performance.now() - stamp >= 40) {
@@ -166,6 +175,50 @@ export async function orderedFiles(raw: string, keep: string[], scope: Scope) {
   embedSources(root, source)
   return productionView(root, { film: true, language: scope.language })
 }
+// Most programme resubmissions touch one independent drawing. Its renderer
+// still needs the original timing, module bank, document, camera and voice
+// data. Never narrow a dependency, a partial owner, a matte or a rig.
+function comparisonSource(p: Project, id?: string) {
+  const b = p.production
+  if (
+    !id ||
+    !b ||
+    p.pixel ||
+    b.effects?.length ||
+    b.flat?.grades.length ||
+    b.strips?.length ||
+    b.angles?.length ||
+    Object.keys(b.rigs ?? {}).length ||
+    b.shots.some((s) => s.external || s.camera?.follow) ||
+    Object.values(b.cameras).some((c) => c.follow)
+  )
+    return p
+  function selected(scene: Pick<Project, 'layers'>) {
+    const l = scene.layers.find((l) => l.id === id)
+    const pr = l?.live?.program
+    if (
+      !l ||
+      l.parent ||
+      !pr?.enabled ||
+      l.live?.dock ||
+      pr.sequence ||
+      Object.keys(pr.inputs ?? {}).length ||
+      Object.keys(pr.cards ?? {}).length ||
+      drivesScene({ ...p, layers: scene.layers }, id!)
+    )
+      return
+    return l
+  }
+  const primary = selected(p)
+  if (!primary) return p
+  const clips = []
+  for (const clip of p.clips ?? []) {
+    const item = selected(clip)
+    if (!item) return p
+    clips.push({ ...clip, layers: [item] })
+  }
+  return { ...p, layers: [primary], clips }
+}
 export async function compare(
   current: Project | undefined,
   raw: string,
@@ -173,35 +226,106 @@ export async function compare(
   scope: Scope,
   progress: Progress,
   action?: string,
+  candidate?: Project,
 ) {
   const keep: string[] = []
   const opt = compareOpt.parse(settings)
   try {
-    const inputs = await reviewInputs(raw, keep, current, action)
+    const inputs =
+      candidate && !raw ? [clipProject(current!, action)] : await reviewInputs(raw, keep, current, action)
+    if (candidate) inputs.push(clipProject(candidate, action))
     if (inputs.length !== 2) throw Error('比对需要两个输入')
-    const sources = inputs.map((p) => (p instanceof HTMLCanvasElement ? p : productionView(p, scope)))
-    const [a, b] = sources,
-      { width: w, height: h } = a
-    if (w !== b.width || h !== b.height) throw Error('两边画布尺寸不同，无法逐像素比对。请按同一舞台尺寸导出。')
+    const sources = inputs.map((p) =>
+      p instanceof HTMLCanvasElement ? p : productionView(comparisonSource(p, opt.layer), scope),
+    )
+    const [a, b] = sources
+    if (a.width !== b.width || a.height !== b.height)
+      throw Error('两边画布尺寸不同，无法逐像素比对。请按同一舞台尺寸导出。')
+    const [ox, oy, w, h] = opt.region ?? [0, 0, a.width, a.height]
+    if (![ox, oy, w, h].every(Number.isInteger) || ox < 0 || oy < 0 || ox + w > a.width || oy + h > a.height)
+      throw Error('对比区域应为画布内的整数像素')
     const lengths = sources.flatMap((p) => (p instanceof HTMLCanvasElement ? [] : [p.frames]))
     if (lengths.length === 2 && lengths[0] !== lengths[1] && !opt.times && opt.to === undefined)
       throw Error('两边长度不同，请指定共同帧或区间')
     const times = frameList(lengths.length ? Math.min(...lengths) : 1, opt)
+    if (opt.allow && (opt.allow[0] >= opt.allow[1] || opt.allow[1] > Math.min(...lengths)))
+      throw Error('允许变动区间超界，格式为 [起帧,结束帧)')
+    if (
+      candidate &&
+      (lengths.length !== 2 ||
+        lengths[0] !== lengths[1] ||
+        a instanceof HTMLCanvasElement ||
+        b instanceof HTMLCanvasElement ||
+        a.fps !== b.fps)
+    )
+      throw Error('返修保护要求两版具有相同帧数与帧率')
     // The sheet contains three cells per sample, not a single tile.
     const grid = opt.sheet ? board(3, 3 * times.length, opt.width ?? 1800, w, h) : undefined
-    const rects = opt.exclude.map(([x, y, width, height]) => [x, y, x + width, y + height])
+    const rects = opt.exclude.map(([x, y, width, height]) => [x - ox, y - oy, x + width - ox, y + height - oy])
     const read = async (p: Project | HTMLCanvasElement, t: number) => {
-      if (p instanceof HTMLCanvasElement) return p
+      if (p instanceof HTMLCanvasElement) {
+        if (opt.layer) throw Error('PNG 不能提取图层')
+        return {
+          geometry: undefined,
+          fast: false,
+          draw: () => {
+            if (!opt.region) return p
+            const c = canvas(w, h)
+            c.getContext('2d')!.drawImage(p, -ox, -oy)
+            return c
+          },
+        }
+      }
       await readyFrame(p, t)
-      requireFrame(p, t)
-      return snapshot(p, t, Math.max(w, h))
+      const f = requireFrame(p, t)
+      const l = opt.layer ? layerBy(f.p, opt.layer) : undefined
+      const geometry = l
+        ? JSON.stringify([
+            l.visible,
+            l.blend,
+            transform(l, f.p, f.t),
+            value(l.opacity, f.t, f.p),
+            fields(l, f.p, f.t),
+            localPaths(l, f.p, f.t),
+          ])
+        : undefined
+      const fast =
+        !!l &&
+        !f.p.pixel &&
+        !l.image &&
+        !l.live?.panel &&
+        !l.pins.length &&
+        !looks.has(l) &&
+        !finishes.has(l) &&
+        !grids.has(l)
+      return { geometry, fast, draw: () => snapshot(f.p, f.t, Math.max(w, h), l?.id, opt.region) }
     }
     const frames = []
+    const outside: number[] = [],
+      belowTolerance: number[] = [],
+      geometryOnly: number[] = []
+    const outOfWindow = (t: number) => opt.allow && (t < opt.allow[0] || t >= opt.allow[1])
+    let tick = performance.now()
+    function progressAt(i: number, kind: string) {
+      if (i === times.length - 1 || performance.now() - tick > 35) {
+        progress((i + 1) / times.length, kind, i + 1, times.length)
+        tick = performance.now()
+        return waitFrame()
+      }
+    }
     let changed = 0,
       maxDelta = 0
     for (const [index, time] of times.entries()) {
-      const u = await read(a, time),
-        v = await read(b, time)
+      const leftInput = await read(a, time),
+        rightInput = await read(b, time)
+      const geometric = leftInput.geometry !== rightInput.geometry
+      if (!grid && !geometric && leftInput.fast && rightInput.fast) {
+        frames.push({ frame: time, changed: 0, maxDelta: 0, bounds: null })
+        await progressAt(index, '比对图层')
+        continue
+      }
+      const u = leftInput.draw(),
+        v = rightInput.draw()
       const left = u.getContext('2d')!.getImageData(0, 0, w, h).data,
         right = v.getContext('2d')!.getImageData(0, 0, w, h).data
       const diff = grid ? new ImageData(w, h) : undefined
@@ -236,7 +360,17 @@ export async function compare(
         }
       changed += hits
       maxDelta = Math.max(maxDelta, largest)
-      frames.push({ frame: time, changed: hits, maxDelta: largest, bounds: hits ? [x0, y0, x1, y1] : null })
+      if (outOfWindow(time)) {
+        if (hits) outside.push(time)
+        else if (largest) belowTolerance.push(time)
+        else if (geometric) geometryOnly.push(time)
+      }
+      frames.push({
+        frame: time,
+        changed: hits,
+        maxDelta: largest,
+        bounds: hits ? [x0 + ox, y0 + oy, x1 + ox, y1 + oy] : null,
+      })
       if (grid && diff) {
         const delta = canvas(w, h)
         delta.getContext('2d')!.putImageData(diff, 0, 0)
@@ -244,12 +378,24 @@ export async function compare(
         grid.place(index * 3 + 1, v, '新版  ·  F ' + time)
         grid.place(index * 3 + 2, delta, '差异  ·  ' + hits + ' px')
       }
-      progress((index + 1) / times.length, '逐像素比对', index + 1, times.length)
-      await waitFrame()
+      await progressAt(index, '逐像素比对')
     }
+    const span = (v: number[]) => ({ count: v.length, first: v[0] ?? null, last: v.at(-1) ?? null })
     return {
       width: w,
       height: h,
+      layer: opt.layer,
+      region: opt.region,
+      ...(opt.allow && {
+        guard: {
+          layer: opt.layer,
+          allow: opt.allow,
+          checked: times.length,
+          outside: span(outside),
+          belowTolerance: span(belowTolerance),
+          geometryOnly: span(geometryOnly),
+        },
+      }),
       tolerance: opt.tolerance,
       exclude: opt.exclude,
       changed,

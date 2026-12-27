@@ -115,6 +115,7 @@ type State = Focus & {
   selection?: { layer: string; tile: number; time: number; rect: Rect }
   noteRect?: Rect
   noteId?: string
+  reviewNote?: string
   inspectPoint?: Point
   silhouette: boolean
   nib: number
@@ -207,6 +208,7 @@ export function modal(modal?: Modal) {
   if (get().busy) return
   update({
     modal,
+    reviewNote: undefined,
     playing: false,
     renderScope: get().desk ? get().renderScope : undefined,
     ...(!modal ? { noteRect: undefined } : {}),

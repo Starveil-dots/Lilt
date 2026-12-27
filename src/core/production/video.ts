@@ -1,3 +1,4 @@
+import { expandWindows } from '../ink/panel-archive'
 import { type Project } from '../model'
 import { render } from '../render'
 import { canvas, prepare, dropImages } from '../images'
@@ -13,6 +14,7 @@ import type { RasterPath } from '../render'
 import type { Options } from '../export'
 import { blurBleed } from './look'
 import { matte, opaquePlate } from './matte'
+import { Evidence } from './segment-proof'
 
 export type RenderPrefs = { mode: 'auto' | 'gpu' | 'cpu'; jobs: number; quality: number }
 export type Pipeline = RenderPrefs & {
@@ -34,6 +36,7 @@ export type VideoInfo = Pipeline & {
   seconds: number
 }
 export type FrameJob = {
+  track?: string[]
   fast?: boolean
   name: string
   start: number
@@ -143,6 +146,7 @@ export const emptyReport = (): RasterReport => ({
   layers: Object.create(null),
 })
 export type SegmentResult = {
+  proof?: Record<string, string>
   work: Workload
   raster: RasterReport
   transparent?: TransparentFrame
@@ -377,6 +381,7 @@ export async function renderVideo(
   progress: (n: number) => void,
 ): Promise<SegmentResult> {
   const meter = workload(),
+    proof = new Evidence(job.track ?? []),
     raster = emptyReport(),
     started = performance.now()
   let tick = started
@@ -401,13 +406,15 @@ export async function renderVideo(
           tick = performance.now()
         }
       }
-      return await meter.sample(
+      const result = await meter.sample(
         p,
         t,
         () => requireFrame(p, t),
         (job.movieStart + i / job.fps) * job.clock,
         (n) => progress((i + (0.9 * (n + 1)) / Math.max(1, local)) / job.frames),
       )
+      await proof.collect(result.p.layers)
+      return result
     } catch (e) {
       throw Error(
         job.name + ' · 全片 ' + (job.movieStart + i / job.fps).toFixed(4) + ' 秒 · ' + (e as Error).message,
@@ -420,6 +427,7 @@ export async function renderVideo(
     const transparent = await run(p, job, write, progress, sample, raster)
     const work = meter.result()
     return {
+      proof: await proof.finish(job.frames),
       transparent,
       work,
       raster,
@@ -433,6 +441,8 @@ export async function renderVideo(
 export async function renderHelper(job: FrameJob, text: string, write: Sink) {
   clearPrograms()
   const { root, external } = JSON.parse(text) as { root: Project; external?: Project }
+  expandWindows(root)
+  if (external) expandWindows(external)
   const drop: string[] = []
   try {
     if (external) {

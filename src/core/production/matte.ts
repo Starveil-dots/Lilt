@@ -25,6 +25,7 @@ export function opaquePlate(p: Project, t: number) {
       !layer.visible ||
       layer.pins.length ||
       layer.image ||
+      layer.live?.panel ||
       looks.has(layer) ||
       grids.has(layer) ||
       finishes.get(layer)?.cuts.length ||

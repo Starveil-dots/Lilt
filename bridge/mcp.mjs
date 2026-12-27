@@ -24,7 +24,7 @@ const assignments = {
 }
 
 const server = new McpServer(
-  { name: 'lilt-studio', version: '1.11.1' },
+  { name: 'lilt-studio', version: '1.12.0' },
   {
     instructions:
       '绘动：直接用 lilt_notes 读批注，不查草稿。lilt_session start 后台复用；documentOpen 为 false 时先 lilt_new 或打开工程。team 查看分工。蜂群成员先读 lilt_state，再带不同 agent 名、documentId、revision 和图层 ID 调用 lilt_draw 或 lilt_apply。冲突后重读。动画制作先用 lilt_query 的 search / context / impact 只取必要范围；用 lilt_query({topic:"protocol",id:"program",brief:true}) 查参数，再用 lilt_edit 改演出或分镜。lilt_flat_check 检查平涂和手部。lilt_resolve 只提交待确认，history 配合 lilt_revert 撤回一笔。用户想看时才用 watch 或 swarm。',
@@ -66,7 +66,7 @@ const invoke = async (request) => {
       }
       return { content }
     }
-    if (request.cmd === 'check' && request.flat) {
+    if (request.cmd === 'check' && (request.flat || request.contacts)) {
       const { montage, ...report } = result
       return {
         content: [
@@ -82,18 +82,7 @@ const invoke = async (request) => {
           {
             type: 'text',
             text: JSON.stringify({
-              width: result.width,
-              height: result.height,
-              time: result.time,
-              sourceWidth: result.sourceWidth,
-              sourceHeight: result.sourceHeight,
-              scale: result.scale,
-              scaleY: result.scaleY,
-              resized: result.resized,
-              warning: result.warning,
-              times: result.times,
-              cols: result.cols,
-              revision: result.revision,
+              ...Object.fromEntries(Object.entries(result).filter(([k]) => k !== 'png')),
             }),
           },
         ],
@@ -104,10 +93,38 @@ const invoke = async (request) => {
     }
     return { content: [{ type: 'text', text: typeof result === 'string' ? result : JSON.stringify(result) }] }
   } catch (e) {
+    if (e.details) {
+      const info = { ...e.details, error: e.message }
+      return { isError: true, content: [{ type: 'text', text: JSON.stringify(info) }], structuredContent: info }
+    }
     return { isError: true, content: [{ type: 'text', text: e.message }] }
   }
 }
 const read = { readOnlyHint: true }
+// Homogeneous items works both in draft-07 and clients projecting tools to
+// newer JSON Schema dialects. A tuple here used to hide the entire tool.
+const frameView = {
+  action: z.string().optional(),
+  film: z.boolean().optional(),
+  shot: z.string().optional(),
+  raw: z.boolean().optional(),
+  layer: z.string().optional(),
+  language: z.enum(['zh', 'en', 'none']).optional(),
+  region: z.array(z.number()).length(4).optional(),
+  ink: z
+    .object({
+      layer: z.string(),
+      part: z.string().optional(),
+      stroke: z.int().nonnegative().optional(),
+      glyph: z.int().nonnegative().optional(),
+      mode: z.enum(['only', 'hide', 'fade']).optional(),
+    })
+    .optional()
+    .describe('临时预览指定分件或从零编号的笔画。only 单看、hide 隐藏、fade 半透，不改稿。'),
+  documentId: z.string().optional(),
+  revision: z.int().nonnegative().optional(),
+  waitSeconds: z.number().min(0).max(120).optional().describe('忙时最多等多少秒。始终核对排队时的文档和版本。'),
+}
 server.registerTool(
   'lilt_session',
   {
@@ -184,25 +201,128 @@ server.registerTool(
   (args) => invoke({ cmd: 'action', ...args }),
 )
 server.registerTool(
+  'lilt_hit',
+  {
+    description:
+      '按画面坐标取从前到后的命中栈：镜头、层、分件、笔序和本会话最近修改者。stroke 从 0 开始。只读。',
+    inputSchema: {
+      x: z.number(),
+      y: z.number(),
+      time: z.number().nonnegative().optional(),
+      limit: z.int().min(1).max(512).optional(),
+      action: frameView.action,
+      film: frameView.film,
+      shot: frameView.shot,
+      language: frameView.language,
+      raw: frameView.raw,
+      layer: frameView.layer,
+      revision: frameView.revision,
+      documentId: frameView.documentId,
+      waitSeconds: frameView.waitSeconds,
+    },
+    annotations: read,
+  },
+  ({ x, y, limit, layer, ...scope }) => invoke({ cmd: 'hit', ...scope, payload: { x, y, limit, layer } }),
+)
+server.registerTool(
   'lilt_frames',
   {
-    description: '抽帧拼图，按指定帧号或区间采样。width 为总宽，region 为 [x,y,宽,高]。与单帧取图共用舞台。',
+    description:
+      '一次抽多帧拼图。连续帧优先用此项。width 为总宽，region 为 [x,y,宽,高]，language 选字幕。忙时默认等 10 秒，0 立即返回。',
     inputSchema: {
-      action: z.string().optional(),
-      film: z.boolean().optional(),
-      shot: z.string().optional(),
-      layer: z.string().optional(),
+      ...frameView,
       times: z.array(z.number()).optional(),
       from: z.int().optional(),
       to: z.int().optional(),
       count: z.int().positive().optional(),
-      region: z.tuple([z.number(), z.number(), z.number(), z.number()]).optional(),
       width: z.int().positive().optional(),
       cols: z.int().positive().optional(),
     },
     annotations: read,
   },
-  ({ action, film, shot, ...payload }) => invoke({ cmd: 'frames', action, film, shot, payload }),
+  ({ action, film, shot, raw, language, documentId, revision, waitSeconds, ...payload }) =>
+    invoke({ cmd: 'frames', action, film, shot, raw, language, documentId, revision, waitSeconds, payload }),
+)
+server.registerTool(
+  'lilt_render_plan',
+  {
+    description: '出片前预估将重绘哪些镜段及触发原因。按真实导出参数检查，不写视频。',
+    inputSchema: {
+      action: frameView.action,
+      film: frameView.film,
+      shot: frameView.shot,
+      language: frameView.language,
+      revision: frameView.revision,
+      documentId: frameView.documentId,
+      kind: z.enum(['mp4', 'mov']).default('mp4'),
+      width: z.int().positive().optional(),
+      height: z.int().positive().optional(),
+      from: z.number().nonnegative().optional(),
+      to: z.number().positive().optional(),
+      fps: z.number().positive().optional(),
+      mode: z.enum(['auto', 'cpu', 'gpu']).optional(),
+      jobs: z.int().min(1).max(8).optional(),
+      quality: z.int().min(8).max(36).optional(),
+      depth: z.int().optional(),
+      aa: z.int().optional(),
+      fast: z.boolean().optional(),
+      fresh: z.boolean().optional(),
+    },
+    annotations: read,
+  },
+  ({ action, film, shot, revision, documentId, ...render }) =>
+    invoke({
+      cmd: 'render',
+      action,
+      film,
+      shot,
+      revision,
+      documentId,
+      render: { ...render, plan: true, assembled: true },
+    }),
+)
+const contourRef = z.object({
+  layer: z.string(),
+  part: z.string().optional(),
+  stroke: z.int().optional(),
+  point: z.string().optional(),
+  glyph: z.int().optional(),
+})
+server.registerTool(
+  'lilt_contacts',
+  {
+    description:
+      '按帧窗只读检查接触、禁止交叠、最小留白、关键读数。两侧 point 用舞台距离，其他用摄影后像素。返回最险帧，montage 附局部图。',
+    inputSchema: {
+      film: frameView.film,
+      action: frameView.action,
+      shot: frameView.shot,
+      language: frameView.language,
+      revision: frameView.revision,
+      documentId: frameView.documentId,
+      rules: z
+        .array(
+          z.object({
+            id: z.string(),
+            kind: z.enum(['touch', 'separate', 'gap', 'readable']),
+            from: z.int(),
+            to: z.int(),
+            a: contourRef,
+            b: contourRef.optional(),
+            px: z.number().optional(),
+            alpha: z.int().optional(),
+            maxCovered: z.number().optional(),
+            except: z.array(z.object({ from: z.int(), to: z.int(), reason: z.string() })).optional(),
+          }),
+        )
+        .min(1),
+      montage: z.boolean().optional(),
+      span: z.number().optional(),
+    },
+    annotations: read,
+  },
+  ({ rules, montage, span, ...rest }) =>
+    invoke({ cmd: 'check', ...rest, contacts: rules, payload: { montage, span } }),
 )
 server.registerTool(
   'lilt_pixel_check',
@@ -294,17 +414,11 @@ server.registerTool(
   {
     description: '查看指定时间的画面或单独图层。可给出 region：[x,y,宽,高] 放大局部并按矢量原稿重绘。',
     inputSchema: {
+      ...frameView,
       time: z.number().nonnegative().optional(),
-      action: z.string().optional(),
-      layer: z.string().optional(),
       max: z.number().min(1).max(8192).optional(),
-      region: z.array(z.number()).length(4).optional(),
       strokeId: z.string().optional().describe('查看 lilt_draw 尚未提交的绘制结果'),
       combined: z.boolean().optional().describe('预览所有成员合成效果，不提交'),
-      language: z.enum(['zh', 'en', 'none']).optional(),
-      shot: z.string().optional(),
-      film: z.boolean().optional(),
-      raw: z.boolean().optional(),
     },
     annotations: read,
   },
@@ -382,7 +496,7 @@ server.registerTool(
   'lilt_query',
   {
     description:
-      '查看制作数据。默认 overview 列出指令名，topic=protocol 并传 id 只查看该指令的参数。drawings/anchors 画稿与接点，programs/modules 程序和公用代码，performance 表演，cords 连线，letters/subtitles 大字和字幕，beats 对拍，grades/style 外观，timeline 看整片，timing 摄影表，rig 骨骼，strips 片段，poses 姿势，audio 音轨，effects 效果，links 引用，search 用 text 检索，context 限 layers 和 from/to 看必要依赖，impact 按 id 查影响，history 列出可撤回提交。',
+      '制作数据。overview 列出指令名，protocol 传 id 只看所需参数。drawings/anchors 画稿、接点和曲线，programs/modules 程序和公用代码，performance 表演，cords 连线，letters/subtitles 大字和字幕，beats 对拍，grades/style 外观，timeline 整片，timing 摄影表，rig 骨骼，strips 片段，poses 姿势，audio/voices 声轨和开度，panels 分窗，effects 效果，links 引用，search 用 text 检索，context 限 layers 和 from/to 看必要依赖，impact 按 id 查影响，history 列出可撤回提交。',
     inputSchema: {
       topic: z.string().optional(),
       brief: z.boolean().optional().describe('protocol 每行一个参数；id 可用逗号列出多条。省略 id 列指令名'),
@@ -405,10 +519,21 @@ server.registerTool(
   'lilt_edit',
   {
     description:
-      '制作台与演出：program、param、drawing、perform、cord（断弦、绕线、移动地面）、text、glyph、beats、subtitle、grade、crop、checkIgnore，以及时间、摄影机与镜头。先用 lilt_query 读对应参数，commands 为含 op 的指令列表。整批提交并可撤销。加入镜头或调拍后检查 warnings。',
+      '制作台与演出：program、param、drawing、perform、cord、text、glyph、beats、subtitle、grade、crop、voice 开度、panel 分窗与翻页、checkIgnore、时间、摄影机与镜头。先用 lilt_query 读对应参数，commands 为含 op 的指令列表。整批提交并可撤销，guard 可指定返修窗。',
     inputSchema: {
       agent: z.string().trim().min(1).max(64).optional(),
       commands: z.array(z.record(z.string(), z.unknown())).min(1),
+      guard: z
+        .object({
+          layer: z.string(),
+          from: z.int(),
+          to: z.int(),
+          film: z.boolean().optional(),
+          tolerance: z.number().optional(),
+          baseline: z.enum(['current', 'previous']).optional(),
+        })
+        .optional()
+        .describe('逐帧保护指定层，只允许 [from,to) 变化。窗外像素超差则整批不提交。'),
       action: z.string().optional(),
       title: z.string().max(160).optional(),
       revision: z.number().int(),

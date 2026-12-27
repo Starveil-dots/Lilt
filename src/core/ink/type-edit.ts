@@ -5,6 +5,9 @@ import { layerBy } from '../clips'
 import { tag, glyphSpec, typeSpec, type Glyph, type Lettering, type SubTrack, subCueSpec } from './schema'
 import { flat, saveKnot, stamp } from './score'
 import { live, requireFree, targetLayer, dest } from './edit'
+import { analyzeVoice } from '../production/voice'
+import { preparePanel } from '../production/panel-edit'
+import type { PanelSource } from './panel-data'
 const look = {
   font: tag.optional(),
   size: z.number().positive().optional(),
@@ -112,21 +115,73 @@ export function srt(items: SubTrack['items']) {
     .join('\r\n')
 }
 const fontID = 'msyhbd.ttc'
+type FontSpec = { font: string; weight?: number; fallback?: string }
+// Reuse the contours saved with the artwork even when the local font has been
+// updated. A fallback change affects substituted glyphs, not the main face.
+export async function extendOutlines(
+  spec: FontSpec,
+  text: string,
+  lettering: boolean,
+  old?: FontSpec & { glyphs: Glyph[] },
+) {
+  const chars = [...new Set(text)].filter((c) => !/[\r\n]/.test(c))
+  const same = old && old.font === spec.font && old.weight === spec.weight
+  const table = new Map(
+    (same ? old.glyphs : [])
+      .filter((g) => !g.fallback || old?.fallback === spec.fallback)
+      .map((g) => [g.char, g]),
+  )
+  const need = chars.filter((c) => !table.has(c))
+  if (need.length) {
+    if (!window.lilt) throw Error('请在桌面版生成缺少的字形轮廓')
+    const result = await window.lilt.fonts(
+      'outline',
+      spec.font,
+      need.join(''),
+      lettering,
+      spec.weight,
+      spec.fallback,
+    )
+    for (const glyph of z.array(glyphSpec).parse(JSON.parse(result.text)))
+      if (!table.has(glyph.char)) table.set(glyph.char, glyph)
+  }
+  return chars.map((c) => must(table.get(c), '缺字「' + c + '」，请选择补字字体'))
+}
 function words(s: string, bank: Glyph[]) {
   const map = new Map(bank.map((g) => [g.char, g]))
   return [...s].map((ch) => must(map.get(ch), '缺字「' + ch + '」，请重新选择字体'))
 }
 // Resolve outlines before the synchronous transaction. Only the contours
 // used in this project travel with the file, never the source font.
-export async function prepareText(p: Project, input: unknown) {
+export async function prepareText(p: Project, input: unknown, revision?: number, material?: string) {
   const batch = Array.isArray(input) ? input : [input]
   const out = []
+  const banks = new Map<string, FontSpec & { text: string; outlines: Glyph[] }>()
+  const shared = new Map<string, PanelSource>()
   for (const item of batch) {
+    if (item?.op === 'panel') {
+      out.push(await preparePanel(p, item, revision, shared, material))
+      continue
+    }
+    if (item?.op === 'voice' && item.analyze) {
+      out.push(await analyzeVoice(p, item))
+      continue
+    }
     if (item?.op === 'program' && item.glyphs && !item.remove && !item.glyphs.outlines) {
-      const { font, text, weight, fallback } = item.glyphs
-      if (!window.lilt) throw Error('请在桌面版生成程序字库')
-      const bank = await window.lilt.fonts('outline', font, text, false, weight, fallback)
-      out.push({ ...item, glyphs: { ...item.glyphs, outlines: JSON.parse(bank.text) } })
+      const prior =
+        banks.get(item.layer) ??
+        p.layers.find((l) => l.id === item.layer || l.name === item.layer)?.live?.program?.glyphs
+      const spec =
+        prior && item.appendGlyphs
+          ? { font: prior.font, weight: prior.weight, fallback: prior.fallback, ...item.glyphs }
+          : item.glyphs
+      if (typeof spec.text !== 'string' || !spec.text || !spec.font) throw Error('字库需要字体和补充文字')
+      const text =
+        item.appendGlyphs && prior ? [...new Set(prior.text + item.glyphs.text)].join('') : item.glyphs.text
+      const outlines = await extendOutlines(spec, text, false, prior && { ...prior, glyphs: prior.outlines })
+      const glyphs = { ...spec, text, outlines }
+      banks.set(item.layer, glyphs)
+      out.push({ ...item, glyphs })
       continue
     }
     if (!item || !['text', 'subtitle'].includes(item.op) || item.remove || item.glyphs) {
@@ -148,19 +203,17 @@ export async function prepareText(p: Project, input: unknown) {
     const font = item.font ?? prev?.font ?? fontID
     const weight = subs || item.weight === null ? undefined : (item.weight ?? prior?.weight)
     const fallback = subs || item.fallback === null ? undefined : (item.fallback ?? prior?.fallback)
-    if (
-      !text ||
-      (prev &&
-        prev.font === font &&
-        (subs || (weight === prior?.weight && fallback === prior?.fallback)) &&
-        [...(text as string)].every((ch) => ch === '\n' || prev.glyphs.some((g) => g.char === ch)))
-    ) {
+    if (!text) {
       out.push(item)
       continue
     }
-    if (!window.lilt) throw Error('请选择桌面版生成字形轮廓')
-    const result = await window.lilt.fonts('outline', font, String(text), !subs, weight, fallback)
-    out.push({ ...item, font, glyphs: JSON.parse(result.text) })
+    const glyphs = await extendOutlines(
+      { font, weight, fallback },
+      String(text),
+      !subs,
+      subs && old ? { font: old.font, glyphs: old.glyphs } : prior,
+    )
+    out.push({ ...item, font, glyphs })
   }
   return out
 }

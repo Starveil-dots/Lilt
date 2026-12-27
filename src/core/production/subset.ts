@@ -6,8 +6,15 @@ import { checkRelations } from './relations'
 
 // Keep unselected ancestors as transform-only nodes. Never accidentally
 // publish their artwork when the maker selects just a costume or a prop.
-export function subset(p: Project, parts: string[], children: boolean, all: boolean): Project {
+export function subset(
+  p: Project,
+  parts: string[],
+  children: boolean,
+  all: boolean,
+  dependenciesAcrossClips?: Set<string>,
+): Project {
   const selected = new Set(parts.map((ref) => layerBy(p, ref).id))
+  for (const id of dependenciesAcrossClips ?? []) selected.add(id)
   const clips = all ? actions(p) : [actions(p).find((c) => c.action.id === clipID(p))!]
   const b = p.production
     ? { ...p.production, shots: [], music: undefined, packed: undefined, links: undefined }
@@ -27,7 +34,16 @@ export function subset(p: Project, parts: string[], children: boolean, all: bool
           for (const l of c.layers) if (l.live?.part?.owner === id) images.add(l.id)
       }
       for (const e of b?.effects ?? [])
-        if (e.clip === c.action.id && e.source && e.layers.includes(id)) images.add(e.source)
+        if (e.clip === c.action.id && e.layers.includes(id)) {
+          if (e.source) images.add(e.source)
+          if (dependenciesAcrossClips && e.relative) images.add(e.relative)
+        }
+      if (dependenciesAcrossClips) {
+        for (const view of b?.angles ?? [])
+          if (view.clip === c.action.id && view.layers[id]) images.add(view.layers[id])
+        for (const strip of b?.strips ?? [])
+          if (strip.clip === c.action.id && strip.map[id]) images.add(strip.map[id])
+      }
       for (const j of b?.rigs?.[c.action.id]?.seams ?? [])
         if (j.layers.includes(id)) j.layers.forEach((l) => images.add(l))
     }
@@ -36,6 +52,8 @@ export function subset(p: Project, parts: string[], children: boolean, all: bool
     for (const c of clips) {
       const parent = c.layers.find((l) => l.id === id)?.parent
       if (parent) keep.add(parent)
+      const root = b?.rigs?.[c.action.id]?.bindings.find((a) => a.layer === id)?.root
+      if (root) keep.add(root)
     }
   const take = clips
     .map((clip) => ({
@@ -98,6 +116,7 @@ export function subset(p: Project, parts: string[], children: boolean, all: bool
     b.turns = b.turns?.filter((t) => inScope(t) && (!t.angle || b.angles?.some((a) => a.id === t.angle)))
     b.mouths = b.mouths?.filter((v) => inScope(v) && images.has(v.layer))
     b.audio = b.audio?.filter(inScope)
+    b.voices = b.voices?.filter(inScope)
     b.cameras = {}
     b.rigs = Object.fromEntries(
       Object.entries(b.rigs ?? {})

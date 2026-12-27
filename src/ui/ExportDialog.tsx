@@ -27,6 +27,7 @@ import { requireScale } from '../core/pixel'
 import { languages, transcripts, versionNames } from '../core/ink/captions'
 import { VideoOptions, useVideoOptions } from './VideoOptions'
 import type { OutputKind } from '../desktop'
+import { PlanView, type Estimate } from './RenderPlan'
 
 const kinds = [
   ['png', FileImage],
@@ -52,6 +53,7 @@ function exportSummary(options: Options) {
   const m = options.audioReport
   const info = [
     options.warnings?.[0]?.label,
+    options.wave && '含 WAV 与采样记录',
     m?.bitrate && 'AAC ' + m.bitrate,
     m && '音频峰值 ' + fmt(m.peak, 3) + ' · 增益 ' + fmt(m.gain * 100, 1) + '%',
   ].filter(Boolean)
@@ -70,11 +72,16 @@ export function ExportDialog() {
     [error, setError] = useState('')
   const [progress, setProgress] = useState({ ratio: 0, label: '' })
   const [includeAudio, soundOn] = useState(soundAvailable(p))
+  const [wav, exportWave] = useState(false)
   const [fresh, skipCache] = useState(false)
   const pref = useVideoOptions()
   const [language, pickLang] = useState<'zh' | 'en' | 'none' | 'all'>(root.production?.flat?.language ?? 'none')
   const cancel = useRef(false)
+  const [estimating, setEstimating] = useState(false)
+  const [estimates, setEstimates] = useState<{ key: string; list: Estimate[] }>()
+  const revision = useStudio((s) => s.revision)
   const range = scope?.shot ? 'shot:' + scope.shot : scope?.film ? 'film' : scope?.raw ? 'raw' : 'action'
+  const planKey = JSON.stringify([o, range, fresh, language, pref.value, revision])
   const selectOutput = (key: string) => {
     const next = key.startsWith('shot:')
       ? { shot: key.slice(5), time: 0 }
@@ -105,6 +112,38 @@ export function ExportDialog() {
     if (cancel.current) throw Error('已取消导出')
     setProgress({ ratio, label })
   }
+  const estimate = async () => {
+    cancel.current = false
+    setError('')
+    setEstimates(undefined)
+    setEstimating(true)
+    update({ busy: true })
+    try {
+      const { planMovie } = await import('../core/production/movie')
+      const list: Estimate[] = []
+      for (const variant of language === 'all' ? languages : ([language] as const)) {
+        const source = productionView(root, { ...scope, language: variant })
+        const plan = await planMovie(
+          source,
+          {
+            ...o,
+            ...pref.value,
+            fast: !!(o.fast && kind === 'mp4' && o.depth === 8 && pref.value.mode !== 'cpu'),
+            fresh,
+            language: variant,
+          },
+          progressFn,
+        )
+        list.push({ name: versionNames[variant], plan })
+      }
+      if (!cancel.current) setEstimates({ key: planKey, list })
+    } catch (e) {
+      if (!cancel.current) setError(explain(e))
+    } finally {
+      setEstimating(false)
+      update({ busy: false })
+    }
+  }
   const run = async () => {
     update({ busy: true })
     cancel.current = false
@@ -120,6 +159,10 @@ export function ExportDialog() {
       assembled,
       fresh,
       silent: !includeAudio,
+      waveRequest:
+        video && wav && includeAudio && soundAvailable(p)
+          ? { documentId: get().documentId, revision: get().revision, version: info?.version ?? '' }
+          : undefined,
       language: variant,
     }
     const data: Uint8Array[] = []
@@ -139,6 +182,7 @@ export function ExportDialog() {
               kind,
               name: o.name,
               variant: version,
+              wav: !!options.waveRequest,
               fps: o.fps,
               frames: o.frames,
               assembled: true,
@@ -154,7 +198,7 @@ export function ExportDialog() {
               },
               (n, text) => progressFn((i + n) / 3, versionNames[version] + ' · ' + text),
             )
-            await native.finish(false, current.receipt)
+            await native.finish(false, current.receipt, JSON.stringify(current.wave))
             summaries.add(exportSummary(current))
             began = false
           }
@@ -172,6 +216,7 @@ export function ExportDialog() {
           fps: o.fps,
           frames: o.frames,
           assembled,
+          wav: !!options.waveRequest,
           audio: video && includeAudio && !assembled ? exportAudio(await soundView(p)) : undefined,
         })
         if (!path) return
@@ -188,7 +233,7 @@ export function ExportDialog() {
         progressFn,
       )
       progressFn(1, video ? '等待视频编码完成…' : '正在写入文件…')
-      if (native) await native.finish(false, options.receipt)
+      if (native) await native.finish(false, options.receipt, JSON.stringify(options.wave))
       else {
         const ext = kind === 'game' || kind === 'sequence' ? 'zip' : kind
         download(new Blob(data as BlobPart[], { type: 'application/octet-stream' }), o.name + '.' + ext)
@@ -289,6 +334,7 @@ export function ExportDialog() {
             />
           </div>
         )}
+        {estimates?.key === planKey && <PlanView estimates={estimates.list} />}
         <p className="muted">{detail[kind]}</p>
         {kind === 'gif' && (
           <p className="muted">
@@ -343,6 +389,12 @@ export function ExportDialog() {
             <label className="check">
               <input type="checkbox" checked={includeAudio} onChange={(e) => soundOn(e.target.checked)} />
               带声音 · {p.production?.audio?.length ? '多轨混音' : (p.audio?.name ?? '镜头原声')}
+            </label>
+          )}
+          {video && includeAudio && soundAvailable(p) && window.lilt && (
+            <label className="check">
+              <input type="checkbox" checked={wav} onChange={(e) => exportWave(e.target.checked)} />
+              同时保存编码前 WAV 与采样记录
             </label>
           )}
           {kind === 'mp4' && includeAudio && soundAvailable(p) && (
@@ -609,10 +661,15 @@ export function ExportDialog() {
               cancel.current = true
             }}
           >
-            停止导出
+            {estimating ? '停止预估' : '停止导出'}
           </Btn>
         ) : (
           <>
+            {video && window.lilt && (
+              <Btn className="secondary planCheck" onClick={estimate} disabled={!!bad}>
+                预估重渲
+              </Btn>
+            )}
             <Btn onClick={() => modal()}>取消</Btn>
             <Btn className="primary" disabled={!!bad} onClick={run}>
               <Download />

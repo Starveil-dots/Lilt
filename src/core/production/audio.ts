@@ -6,7 +6,17 @@ import { clipProject, layerBy, setTile } from '../clips'
 import { viewOf, timeline } from './cuts'
 import { namespace, readScene } from './external'
 import { dropSounds } from '../audio'
-import { book, clipID, laneSpec, name, pos, type SoundClip, formsSpec, type MouthSet } from './data'
+import {
+  book,
+  clipID,
+  laneSpec,
+  name,
+  pos,
+  type SoundClip,
+  formsSpec,
+  type MouthSet,
+  silentRanges,
+} from './data'
 import { produce } from 'immer'
 
 export const lanes = { dialogue: '对白', sfx: '音效', music: '音乐' }
@@ -28,6 +38,7 @@ export const soundCommand = z.strictObject({
   op: z.literal('sound'),
   ...spec,
   duplicate: z.boolean().optional(),
+  replace: z.boolean().optional(),
   remove: z.boolean().optional(),
 })
 export const lipCommand = z.strictObject({
@@ -40,6 +51,7 @@ export const lipCommand = z.strictObject({
   sensitivity: pos.optional(),
   at: at.optional(),
   shape: z.int().min(0).max(3).optional(),
+  closed: silentRanges.optional(),
 })
 export type SoundEdit = z.infer<typeof soundCommand>
 export function audioGroup(p: Project, film = false) {
@@ -49,7 +61,9 @@ export function editSound(p: Project, c: SoundEdit, src?: Sound) {
   const b = book(p)
   const list = (b.audio ??= [])
   const prev = list.find((s) => s.id === c.id)
-  if (src && prev) throw Error('声音片段 ID 已存在')
+  if (src && prev && !c.replace) throw Error('声音片段 ID 已存在')
+  if (c.replace && (!src || !prev || c.duplicate || c.remove || prev.clip !== (c.film ? '@film' : clipID(p))))
+    throw Error('换录请用当前音轨的已有 ID')
   if (!src && !prev) throw Error('声音片段不存在')
   if (c.remove && prev) {
     list.splice(list.indexOf(prev), 1)
@@ -57,8 +71,9 @@ export function editSound(p: Project, c: SoundEdit, src?: Sound) {
     return
   }
   const total = (src?.duration ?? prev?.total)!
-  const offset = c.offset ?? src?.offset ?? prev?.offset ?? 0
-  const duration = c.duration ?? Math.min(prev?.duration ?? total, total - offset)
+  const offset = c.offset ?? prev?.offset ?? src?.offset ?? 0
+  const untrimmed = c.replace && prev && prev.offset + prev.duration >= prev.total - 1e-6
+  const duration = c.duration ?? Math.min(untrimmed ? total : (prev?.duration ?? total), total - offset)
   if (offset + duration > total + 0.0001 || duration <= 0) throw Error('音频范围超出源文件')
   const item: SoundClip = {
     id: c.duplicate ? uid() : (c.id ?? uid()),
@@ -94,6 +109,7 @@ export async function addSound(p: Project, src: string, label: string, options: 
     } else d.sounds[sound.ref.id] = src
     if (c.film) book(d).filmFps ??= p.fps
     id = editSound(d, c, sound.ref)
+    if (c.replace) pruneAssets(d)
   })
   return { p: next, id }
 }
@@ -118,6 +134,7 @@ export function soundAvailable(p: Project): boolean {
   )
 }
 const mixes = new WeakMap<Project, Promise<Project>>()
+const voices = new WeakMap<Project, Promise<Project>>()
 const levels = new WeakMap<Project, { peak: number; gain: number }>()
 export async function mixLevels(p: Project) {
   const result = levels.get(p)
@@ -135,20 +152,21 @@ export async function mixLevels(p: Project) {
   levels.set(p, measured)
   return measured
 }
-export function soundView(p: Project): Promise<Project> {
-  if (!viewOf(p) && !audioGroup(p).length) return Promise.resolve(p)
-  let result = mixes.get(p)
+export function soundView(p: Project, dialogue = false): Promise<Project> {
+  if (!dialogue && !viewOf(p) && !audioGroup(p).length) return Promise.resolve(p)
+  const cache = dialogue ? voices : mixes
+  let result = cache.get(p)
   if (!result) {
-    result = mix(p).catch((e) => {
-      mixes.delete(p)
+    result = mix(p, dialogue).catch((e) => {
+      cache.delete(p)
       throw e
     })
-    mixes.set(p, result)
+    cache.set(p, result)
   }
   return result
 }
 type Segment = { from: number; to: number; start: number; end: number; speed: number; reverse: boolean }
-async function mix(p: Project): Promise<Project> {
+async function mix(p: Project, dialogue: boolean): Promise<Project> {
   const v = viewOf(p)
   if (!soundAvailable(p)) return { ...p, audio: undefined }
   const rate = 48000,
@@ -157,6 +175,7 @@ async function mix(p: Project): Promise<Project> {
   if (bytes + 44 >= 2 ** 32) throw Error('音轨太长，请分镜头导出')
   const samples = new Float32Array(count * 2)
   let peak = 0
+  let audible = false
   async function add(
     buf: AudioBuffer,
     seg: Segment,
@@ -172,6 +191,7 @@ async function mix(p: Project): Promise<Project> {
     const left = Math.max(seg.from, start),
       right = Math.min(seg.to, start + duration)
     if (left >= right || !gain) return
+    audible = true
     const first = Math.max(
       0,
       Math.round((seg.start + (seg.reverse ? seg.to - right : left - seg.from) / seg.speed) * rate),
@@ -197,7 +217,7 @@ async function mix(p: Project): Promise<Project> {
   }
   async function addScene(scene: Project, seg: Segment, base = true, film = false, skipMusic = false) {
     const fps = film ? p.fps : scene.fps
-    if (base && scene.audio && !scene.audio.muted)
+    if (!dialogue && base && scene.audio && !scene.audio.muted)
       await add(
         await resolveSound(scene)!,
         seg,
@@ -206,6 +226,7 @@ async function mix(p: Project): Promise<Project> {
         scene.audio.duration - scene.audio.offset,
       )
     for (const a of audioGroup(scene, film)) {
+      if (dialogue && a.lane !== 'dialogue') continue
       if (a.muted || (skipMusic && a.lane === 'music')) continue
       await add(
         await clipBuffer(scene, a),
@@ -225,7 +246,7 @@ async function mix(p: Project): Promise<Project> {
     const music = root.production?.music ?? 'shots'
     const offset = scope.shot ? timeline(root).find((s) => s.shot.id === segments[0].shot.id)!.start / p.fps : 0
     const full = { ...whole, from: offset, to: offset + whole.to }
-    if (music !== 'shots' && music !== 'none') {
+    if (!dialogue && music !== 'shots' && music !== 'none') {
       const master = clipProject(root, music)
       if (master.audio && !master.audio.muted)
         await add(await resolveSound(master)!, full, 0, master.audio.offset, master.audio.duration)
@@ -259,6 +280,7 @@ async function mix(p: Project): Promise<Project> {
       }
     }
   } else await addScene(p, whole)
+  if (dialogue && !audible) throw Error('当前范围没有启用的对白轨，无法独听人声')
   for (let i = 0; i < samples.length; i++) peak = Math.max(peak, Math.abs(samples[i]))
   const limiter = peak > 0.89 ? 0.89 / peak : 1
   const raw = new ArrayBuffer(44 + bytes),
@@ -375,7 +397,14 @@ export async function autoLip(p: Project, raw: unknown) {
   const previous = mouthSet(p, l.id)
   const forms = c.forms ?? previous?.forms
   if (!forms) throw Error('首次使用请指定闭、小、大、圆四个口型')
-  const set: MouthSet = { clip: clipID(p), layer: l.id, forms }
+  const set: MouthSet = {
+    clip: clipID(p),
+    layer: l.id,
+    forms,
+    closed: c.closed ?? previous?.closed,
+    source: previous?.source,
+    recording: previous?.recording,
+  }
   if (!l.image)
     set.vectors = forms.map((v, i) => {
       if (!c.refresh && previous?.vectors && previous.forms[i] === v) return previous.vectors[i]
@@ -389,6 +418,10 @@ export async function autoLip(p: Project, raw: unknown) {
   if (c.shape !== undefined) changes = [{ at: start, index: c.shape }]
   else {
     const audio = audioGroup(p).find((s) => s.id === c.source)
+    set.source = audio?.id
+    set.recording = audio
+      ? { sound: audio.sound, start: audio.start, offset: audio.offset, duration: audio.duration, fps: p.fps }
+      : undefined
     if (!audio && (!p.audio || c.source)) throw Error('请选择当前动作的对白片段')
     const buf = await (audio ? clipBuffer(p, audio) : resolveSound(p)!)
     const offset = audio?.offset ?? p.audio!.offset
@@ -410,6 +443,19 @@ export async function autoLip(p: Project, raw: unknown) {
       changes.push({ at: end, index: 0 })
   }
   if (start >= p.frames) throw Error('帧号超出动作')
+  for (const { from, to } of set.closed ?? []) {
+    if (to > p.frames) throw Error('闭口窗超出动作长度')
+    if (c.shape !== undefined) {
+      if (start >= from && start < to) changes = [{ at: start, index: 0 }]
+      continue
+    }
+    if (from >= end || to <= start) continue
+    const after = changes.findLast((k) => k.at <= to)?.index ?? 0
+    changes = changes.filter((k) => k.at < from || k.at >= to)
+    changes.push({ at: Math.max(from, start), index: 0 })
+    if (to < end && !changes.some((k) => k.at === to)) changes.push({ at: to, index: after })
+    changes.sort((a, b) => a.at - b.at)
+  }
   const next = produce(p, (d) => {
     const target = layerBy(d, l.id)
     if (c.shape === undefined) target.cells = target.cells.filter((x) => x.t < start || x.t >= end || x.t === 0)

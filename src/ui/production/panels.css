@@ -1,0 +1,88 @@
+.windowAreas,
+.windowKeys,
+.windowKeys > div {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.windowAreas .btn {
+  flex: 1;
+  background: var(--panel2);
+  padding-inline: 5px;
+}
+.windowKeys {
+  flex-wrap: wrap;
+}
+.windowKeys > div {
+  gap: 0;
+  border-radius: 6px;
+  background: var(--panel2);
+}
+.windowKeys .btn,
+.windowKeys .btn.icon {
+  height: 26px;
+  padding-inline: 7px;
+  font: 12px var(--num);
+}
+.windowKeys .btn.icon {
+  width: 26px;
+  min-width: 26px;
+}
+.windowList {
+  min-height: 0;
+  overflow: auto;
+  padding: 0 12px 12px;
+}
+.windowList > p {
+  font-size: 13px;
+  margin: 12px 3px;
+}
+.windowList > button {
+  padding: 10px 12px;
+  display: grid;
+  align-items: center;
+  width: 100%;
+  grid-template-columns: minmax(106px, 1fr) minmax(172px, 1fr) minmax(100px, 0.65fr) 42px;
+  gap: 10px;
+  text-align: left;
+  font: 13px var(--num);
+  color: var(--sub);
+  border-radius: 5px;
+  line-height: 1.6;
+}
+.windowList > button:hover {
+  background: var(--panel2);
+}
+.windowList > button[aria-pressed='true'] {
+  color: var(--mint);
+  background: #213435;
+}
+.windowList > button b {
+  font-weight: 500;
+  color: var(--text);
+}
+.windowList > button span:last-child {
+  text-align: right;
+}
+@media (max-width: 1450px) {
+  .production:not(.inkDesk) .pNav .btn {
+    padding-inline: 8px;
+  }
+}
+@media (max-width: 1140px) {
+  .production:not(.inkDesk) .pNav .btn {
+    padding-inline: 6px;
+  }
+  .production:not(.inkDesk) .pNav .select {
+    max-width: 116px;
+  }
+}
+@media (max-width: 980px) {
+  .windowList > button {
+    grid-template-columns: 1fr 1fr;
+    gap: 5px;
+  }
+  .windowList > button span:last-child {
+    text-align: left;
+  }
+}

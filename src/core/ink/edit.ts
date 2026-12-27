@@ -18,6 +18,7 @@ import { value } from '../motion'
 import { localPaths } from '../morph'
 import {
   brushOptions,
+  appearanceSpec,
   glyphBank,
   type Program,
   type Drawing,
@@ -73,7 +74,9 @@ const parameter = z.union([
 export const programCommand = z.strictObject({
   op: z.literal('program'),
   ...brushOptions,
+  appearance: appearanceSpec.nullable().optional(),
   glyphs: glyphBank.extend({ outlines: glyphBank.shape.outlines.optional() }).nullable().optional(),
+  appendGlyphs: z.boolean().optional(),
   ...dest,
   code: z.string().trim().min(1).max(300000).optional(),
   modules: z.array(idSpec).optional(),
@@ -314,8 +317,10 @@ export function targetLayer(p: Project, c: Destination) {
 export function live(l: Layer): Live {
   return (l.live ??= {})
 }
-export function requireFree(l: Layer, type: 'program' | 'cord' | 'text' | 'cards' | 'part') {
-  const used = (['program', 'cord', 'text', 'cards', 'part'] as const).filter((k) => l.live?.[k] && k !== type)
+export function requireFree(l: Layer, type: 'program' | 'cord' | 'text' | 'cards' | 'part' | 'panel') {
+  const used = (['program', 'cord', 'text', 'cards', 'part', 'panel'] as const).filter(
+    (k) => l.live?.[k] && k !== type,
+  )
   if (used.length) throw Error('这个图层已有动态内容，请用空层或先移除原来的内容')
 }
 export function drawing(p: Project, ref: string) {
@@ -477,6 +482,7 @@ function editProgram(p: Project, l: Layer, c: z.infer<typeof programCommand>) {
   const program: Program = {
     api: c.api ?? (old ? old.api : 3),
     static: c.static ?? old?.static,
+    appearance: c.appearance === null ? undefined : (c.appearance ?? old?.appearance),
     override: c.override ?? old?.override,
     glyphs: c.glyphs === null ? undefined : c.glyphs ? glyphBank.parse(c.glyphs) : old?.glyphs,
     outputScale: old?.outputScale,
@@ -536,16 +542,31 @@ function editProgram(p: Project, l: Layer, c: z.infer<typeof programCommand>) {
     }
   }
   if (program.static && program.sequence) throw Error('静态层不能同时启用顺序运行')
+  if (c.appearance?.ranges.some((r) => r.to > p.frames)) throw Error('出场窗超出动作时长')
   if (program.api !== 3 && (program.override?.length || program.glyphs))
     throw Error('模块替换和程序字库需要显式指定 api:3')
   v.program = program
+  const fallbacks = program.glyphs?.outlines
+    .filter((g) => g.fallback)
+    .map((g) => ({ char: g.char, font: g.fallback }))
   return {
     layer: l.id,
     api: program.api ?? 1,
     params: Object.keys(program.parameters),
     changed,
     removed,
-    ...(c.glyphs && { glyphs: program.glyphs?.outlines.length }),
+    ...(c.glyphs && {
+      glyphs: program.glyphs?.outlines.length,
+      fallbacks,
+      ...(fallbacks?.length && {
+        warning:
+          '替代字体：' +
+          fallbacks
+            .slice(0, 8)
+            .map((g) => g.char + ' → ' + g.font)
+            .join('，'),
+      }),
+    }),
   }
 }
 function parameterKey(p: Project, l: Layer, c: z.infer<typeof paramCommand>) {

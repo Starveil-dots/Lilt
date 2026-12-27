@@ -1,8 +1,19 @@
 import { preparePrograms } from './ink/program'
+import { preparePanels } from './production/panel-state'
 import { type Project, type ImageRef, layer, uid, blank, type Layer } from './model'
 
 export type Bitmap = HTMLImageElement | HTMLCanvasElement
 const images = new Map<string, Bitmap>()
+let isolatedImages: Map<string, Bitmap> | undefined
+export function withPanelImages<T>(bank: Map<string, Bitmap>, use: () => T) {
+  const previous = isolatedImages
+  isolatedImages = bank
+  try {
+    return use()
+  } finally {
+    isolatedImages = previous
+  }
+}
 const originalPaths = new WeakMap<Bitmap, string>()
 export function rememberPath(im: Bitmap, file: string) {
   if (file) originalPaths.set(im, file)
@@ -15,7 +26,7 @@ export function keepBitmap(id: string, im: HTMLCanvasElement, from?: Bitmap) {
   if (from && fileOf(from)) rememberPath(im, fileOf(from)!)
 }
 export function getImage(id: string) {
-  const img = images.get(id)
+  const img = (isolatedImages ?? images).get(id)
   if (!img) throw Error('无法读取素材 ' + id)
   return img
 }
@@ -53,8 +64,10 @@ export async function prepare(p: Project) {
     Object.entries(p.assets).map(async ([id, src]) => [id, await decode(id, src)] as const),
   )
   for (const [id, im] of decoded) images.set(id, im)
+  await prepareWindowArt(p)
   return p
 }
+export const prepareWindowArt = (p: Project) => preparePanels(p, decode)
 export function releaseUnused(ids: Set<string>) {
   for (const id of images.keys()) if (!ids.has(id)) images.delete(id)
 }

@@ -1,5 +1,6 @@
 import type { Layer, Project } from '../model'
 import type { Contact } from './schema'
+import { verifyPanel } from './panel-data'
 export function verifyInk(p: Project) {
   const b = p.production?.flat
   if (!b) {
@@ -52,7 +53,11 @@ export function verifyInk(p: Project) {
         for (const a of [pin.half, pin.closed])
           if (a && !assets.has(a)) throw Error('眨眼控制点仍引用画稿：' + a)
       if (info) {
-        if ([info.cards?.length, info.cord, info.text, info.program, info.part].filter(Boolean).length > 1)
+        if (info.panel) verifyPanel(info.panel)
+        if (
+          [info.cards?.length, info.cord, info.text, info.program, info.part, info.panel].filter(Boolean)
+            .length > 1
+        )
           throw Error('同一图层只能有一种动态内容：' + l.name)
         if (info.part) {
           const a = layers.get(info.part.owner)

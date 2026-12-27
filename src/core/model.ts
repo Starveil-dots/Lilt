@@ -28,11 +28,13 @@ import {
 } from './base'
 import { checkRelations, scaleMotion } from './production/relations'
 import { productionSpec } from './production/data'
+import { expandWindows } from './ink/panel-archive'
 export * from './base'
 export const projectSpec = z
   .object({
     version: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
     production: productionSpec.optional(),
+    windowArt: z.array(z.string()).optional(),
     name: z.string().min(1),
     width: z.int().positive(),
     height: z.int().positive(),
@@ -54,6 +56,12 @@ export const projectSpec = z
   .superRefine((p, c) => {
     const all = [p, ...(p.clips ?? [])]
     const issue = (message: string) => c.addIssue({ code: 'custom', message })
+    if (p.windowArt)
+      try {
+        expandWindows(p)
+      } catch (e) {
+        issue((e as Error).message)
+      }
     if (new Set(all.map((a) => a.action?.id ?? 'main')).size !== all.length) issue('动作编号重复')
     for (const n of p.notes ?? []) {
       if (n.to === undefined) continue
@@ -287,6 +295,15 @@ export function scaleTime(p: Project, frames: number) {
     for (const tr of allTracks(l)) for (const k of tr.keys) scale(k)
     l.cells.forEach(scale)
     info?.clipKeys?.forEach(scale)
+    const pane = info?.panel
+    if (pane?.clock === 'action') {
+      pane.from *= ratio
+      if (pane.to !== undefined) pane.to *= ratio
+      for (const k of [...pane.camera, ...pane.timeKeys, ...(pane.paper?.keys ?? [])]) k.frame *= ratio
+    }
+    // A program's own frame tests are not retimed. A previous permission
+    // to skip work outside the original appearance window is no longer safe.
+    if (ratio !== 1 && info?.program?.appearance?.skipOutside) info.program.appearance.skipOutside = false
     for (const k of info?.cards ?? []) {
       scale(k)
       if (k.lead) k.lead *= ratio

@@ -47,6 +47,42 @@ dialog::backdrop {
   border-top: 1px solid var(--line);
   padding-block: 16px;
 }
+.planCheck {
+  margin-right: auto;
+}
+.shotEstimate {
+  padding: 12px;
+  background: var(--card);
+  border-radius: 8px;
+}
+.shotEstimate h2 {
+  font-size: 14px;
+  margin: 0 0 6px;
+}
+.shotEstimate details {
+  margin-block: 6px;
+  color: var(--mint);
+}
+.shotEstimate summary {
+  cursor: pointer;
+  min-height: 26px;
+}
+.planRows {
+  margin: 4px 0;
+  padding: 0;
+  overflow: auto;
+  max-height: 170px;
+}
+.planRows li {
+  list-style: none;
+  display: grid;
+  grid-template-columns: 1fr 1.1fr 1.55fr;
+  gap: 7px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+  color: var(--normal);
+}
 .dialogFoot .btn {
   padding-inline: 15px;
   height: 33px;

@@ -2,7 +2,9 @@ import { activeCell, clamp, type Project, type Layer, type Pin, type Shape } fro
 import { type Matrix, mul, value, fields, transform } from './motion'
 import { composite, cpuRaster, sizeCanvas } from './deform'
 import { faint, floatAvailable, floatContext, isFloat, needsFloat, translucent } from './precision'
-import { getImage, imageCrop, canvas } from './images'
+import { getImage, imageCrop, canvas, withPanelImages } from './images'
+import { panelFrames, panelScene, includedLayer, type PanelFrame } from './production/panel-state'
+import { drawPaper } from './ink/paper'
 import { paint, canvasPath, curve, deviceBox } from './art'
 import { blinkColors, gradeImage, finishes, gradedBackground, type RimGroup } from './ink/grade'
 import { renderRim } from './ink/rim'
@@ -15,6 +17,7 @@ import { evaluate } from './production/evaluate'
 import { looks } from './production/look'
 import { grids, drawSkin } from './production/rigmesh'
 import { point } from './motion'
+import { selectInk, type InkFilter } from './ink/trace'
 
 const defaultMask = 'M -1.11 -.45 Q -.76 -1.18 .18 -1 Q 1.16 -.9 1.05 .19 Q .98 1.13 .05 1 Q -1 .99 -1.11 -.45Z'
 export function eyelid(pin: Pin, amount: number) {
@@ -82,6 +85,7 @@ export function drawContent(
   backdrop?: string,
   washes?: Washes,
   beforeCrop = false,
+  filter?: InkFilter,
 ) {
   c.save()
   c.setTransform(...m)
@@ -91,7 +95,10 @@ export function drawContent(
   c.imageSmoothingQuality = 'high'
   const cel = activeCell(l, t)
   const fx = looks.get(l)
-  if (l.image && pass !== 'contour') {
+  const vectorSelection =
+    filter?.mode === 'only' &&
+    (filter.stroke !== undefined || !!filter.part || filter.glyph !== undefined || filter.after !== undefined)
+  if (l.image && pass !== 'contour' && !vectorSelection) {
     const r = l.image,
       im = gradeImage(
         l,
@@ -107,7 +114,7 @@ export function drawContent(
   const areas = washes?.get(l)
   const useTiles =
     !high && !areas && playback && !l.pixel && !p.pixel && width === undefined && pass === 'normal'
-  const paths = localPaths(l, p, t, cel)
+  const paths = selectInk(l, localPaths(l, p, t, cel), filter)
   const start = useTiles && backdrop !== undefined ? liveBackdrop(c, paths, m, backdrop) : 0
   for (let i = start; i < paths.length; i++) {
     const shape = paths[i]
@@ -132,7 +139,7 @@ export function drawContent(
     } else paint(c, pass === 'joint' && border ? { ...shape, stroke: undefined } : shape, m, width)
   }
   if (draft) paint(c, draft, m)
-  if (pass !== 'contour')
+  if (pass !== 'contour' && !vectorSelection)
     for (const pin of l.pins)
       if (pin.kind === 'blink' && pin.enabled) blink(c, pin, value(pin.close, t, p), p, l)
   c.restore()
@@ -140,6 +147,8 @@ export function drawContent(
 
 export type RasterPath = 'cpu' | 'gpu' | 'hybrid' | 'gpuFloat'
 export type RenderOptions = PixelOptions & {
+  ink?: InkFilter
+  shown?: Set<string>
   video?: { fast?: boolean; route: (path: RasterPath, layers: string[]) => void }
   playback?: boolean
   view?: Matrix
@@ -163,16 +172,64 @@ function pad(index: number, w: number, h: number, high: boolean) {
   ctx.clearRect(0, 0, w, h)
   return ctx
 }
+function paintPanel(ctx: CanvasRenderingContext2D, pane: PanelFrame, m: Matrix, base: number, crop?: string) {
+  withPanelImages(pane.bitmaps, () => {
+    const { p, t, shown } = panelScene(pane)
+    const { rect: r, clip, background } = pane.definition
+    const frame = (dest: CanvasRenderingContext2D, plane: Matrix) => {
+      dest.save()
+      dest.setTransform(...plane)
+      dest.beginPath()
+      dest.rect(r.x, r.y, r.w, r.h)
+      dest.clip()
+      if (clip) dest.clip(curve(clip))
+      const view = mul(plane, pane.matrix)
+      if (p.pixel) {
+        const pixels = pad(base, p.width, p.height, false)
+        drawLayers(pixels, p, t, { background: null, shown }, undefined, base + 1)
+        const data = pixels.getImageData(0, 0, p.width, p.height)
+        snapPixels(p, t, {}, new Uint32Array(data.data.buffer), true)
+        pixels.putImageData(data, 0, 0)
+        dest.setTransform(...view)
+        dest.imageSmoothingEnabled = false
+        const bg = background && gradedBackground(p, undefined)
+        if (bg) {
+          dest.fillStyle = paletteBackground(p.pixel, bg)
+          dest.fillRect(0, 0, p.width, p.height)
+        }
+        dest.drawImage(pixels.canvas, 0, 0)
+      } else
+        drawLayers(
+          dest,
+          p,
+          t,
+          { background: background ? undefined : null, view, clear: false, shown },
+          undefined,
+          base + 1,
+        )
+      dest.restore()
+    }
+    ctx.save()
+    if (crop) {
+      ctx.setTransform(...m)
+      ctx.clip(curve(crop))
+    }
+    if (pane.definition.paper) drawPaper(ctx, pane, m, frame)
+    else frame(ctx, m)
+    ctx.restore()
+  })
+}
 function drawLayers(
   c: CanvasRenderingContext2D,
   p: Project,
   t: number,
   o: RenderOptions = {},
   washes?: Washes,
+  padBase = 0,
 ) {
   const { canvas } = c
   const high = isFloat(c)
-  const surface = (i: number, w: number, h: number) => pad(i, w, h, high)
+  const surface = (i: number, w: number, h: number) => pad(padBase + i, w, h, high)
   const view: Matrix = o.view ?? [canvas.width / p.width, 0, 0, canvas.height / p.height, 0, 0]
   c.save()
   c.resetTransform()
@@ -206,7 +263,12 @@ function drawLayers(
       ? p.layers.find(
           (l) =>
             l.visible &&
-            (l.image || l.pins.length || activeCell(l, t).paths.length || looks.has(l) || finishes.has(l)),
+            (l.image ||
+              l.live?.panel ||
+              l.pins.length ||
+              activeCell(l, t).paths.length ||
+              looks.has(l) ||
+              finishes.has(l)),
         )
       : undefined
   const drawLayer = (
@@ -217,7 +279,20 @@ function drawLayers(
     asMask = false,
     plane: Matrix = view,
     beforeCrop = false,
+    part?: string,
   ) => {
+    const filter: InkFilter | undefined = part
+      ? { mode: 'only', layer: l.id, part }
+      : !asMask && o.ink?.layer === l.id
+        ? o.ink
+        : undefined
+    const entire =
+      filter &&
+      !filter.part &&
+      filter.stroke === undefined &&
+      filter.glyph === undefined &&
+      filter.after === undefined
+    if (entire && filter.mode === 'hide') return
     const selected = l.id === o.selected
     const draft = selected ? o.draft : undefined
     const target = dest.canvas
@@ -225,7 +300,8 @@ function drawLayers(
     const draw = (time: number, opacity: number, ghost = false) => {
       const m = mul(plane, transform(l, p, time))
       if (Math.abs(m[0] * m[3] - m[1] * m[2]) < 1e-17) return
-      const alpha = clamp(value(l.opacity, time, p) / 100, 0, 1) * opacity
+      const alpha =
+        clamp(value(l.opacity, time, p) / 100, 0, 1) * opacity * (entire && filter.mode === 'fade' ? 0.32 : 1)
       if (alpha === 0) return
       const style = looks.get(l)
       dest.save()
@@ -236,7 +312,7 @@ function drawLayers(
         dest.resetTransform()
       }
       const mattes = style?.masks?.filter((mask) => {
-        if (mask.inverted || style?.blur) return true
+        if (mask.inverted || style?.blur || mask.part) return true
         const source = p.layers.find((a) => a.id === mask.id)!
         const cel = activeCell(source, time),
           s = cel.paths[0]
@@ -269,31 +345,73 @@ function drawLayers(
         return false
       })
       const blur = asMask ? 0 : (style?.blur ?? 0) * density
-      const isolate = !!(style?.inks?.length || mattes?.length || blur)
-      const ctx = isolate ? surface(level, target.width, target.height) : dest
+      const pane = panelFrames.get(l)
+      const isolate = !!(pane || style?.inks?.length || mattes?.length || blur)
       dest.globalAlpha = alpha
       dest.globalCompositeOperation = asMask ? 'source-over' : l.blend
       const moves = fields(l, p, time)
+      // Evaluate flat panes in their own device rectangle. Apart from saving
+      // a full-frame temporary, this keeps raster coverage independent of
+      // left/right placement at large device coordinates.
+      if (
+        pane &&
+        !pane.turn &&
+        !pane.curl &&
+        !m[1] &&
+        !m[2] &&
+        !moves.length &&
+        !mattes?.length &&
+        !style?.inks?.length &&
+        !blur
+      ) {
+        const r = pane.definition.rect
+        const ax = r.x * m[0] + m[4],
+          ay = r.y * m[3] + m[5],
+          bx = ax + r.w * m[0],
+          by = ay + r.h * m[3]
+        const x = Math.max(0, Math.floor(Math.min(ax, bx))),
+          y = Math.max(0, Math.floor(Math.min(ay, by)))
+        const w = Math.min(target.width, Math.ceil(Math.max(ax, bx))) - x,
+          h = Math.min(target.height, Math.ceil(Math.max(ay, by))) - y
+        if (w > 0 && h > 0) {
+          const tile = surface(level, w, h)
+          paintPanel(tile, pane, [m[0], 0, 0, m[3], m[4] - x, m[5] - y], padBase + level + 2, style?.crop)
+          dest.drawImage(tile.canvas, x, y)
+        }
+        dest.restore()
+        return
+      }
+      const ctx = isolate ? surface(level, target.width, target.height) : dest
       const stroke = ghost ? undefined : draft
       const content = (ctx: CanvasRenderingContext2D, mat: Matrix) =>
-        drawContent(
-          ctx,
-          l,
-          p,
-          time,
-          mat,
-          stroke,
-          o.bitmap,
-          density,
-          pass,
-          o.playback && !asMask,
-          first === l && ctx === c && !l.image && !l.pins.length && !style && !finishes.has(l) && !grids.has(l)
-            ? (bg ?? '')
-            : undefined,
-          ctx === c && pass === 'normal' && !asMask ? washes : undefined,
-          beforeCrop,
-        )
-      if (
+        pane
+          ? paintPanel(ctx, pane, mat, padBase + level + 2, style?.crop)
+          : drawContent(
+              ctx,
+              l,
+              p,
+              time,
+              mat,
+              stroke,
+              o.bitmap,
+              density,
+              pass,
+              o.playback && !asMask,
+              first === l &&
+                ctx === c &&
+                !l.image &&
+                !l.pins.length &&
+                !style &&
+                !finishes.has(l) &&
+                !grids.has(l)
+                ? (bg ?? '')
+                : undefined,
+              ctx === c && pass === 'normal' && !asMask ? washes : undefined,
+              beforeCrop,
+              entire ? undefined : filter,
+            )
+      if (pane && !moves.length) content(ctx, m)
+      else if (
         moves.length ||
         alpha < 1 ||
         l.blend !== 'source-over' ||
@@ -315,7 +433,7 @@ function drawLayers(
         for (const mask of mattes ?? []) {
           const matte = surface(level + 1, target.width, target.height)
           const source = p.layers.find((a) => a.id === mask.id)!
-          drawLayer(source, matte, level + 2, 'normal', true, plane)
+          drawLayer(source, matte, level + 2, 'normal', true, plane, false, mask.part)
           ctx.globalCompositeOperation = mask.inverted ? 'destination-out' : 'destination-in'
           ctx.drawImage(matte.canvas, 0, 0)
         }
@@ -346,11 +464,15 @@ function drawLayers(
           group,
           view,
           surface,
-          (l, dest, plane, casting) => drawLayer(l, dest, 3, 'normal', true, plane, casting),
+          (l, dest, plane, casting) => {
+            if (included(l)) drawLayer(l, dest, 3, 'normal', true, plane, casting)
+          },
           !!(o.draft || o.bitmap),
         )
   }
+  const included = (l: Layer) => includedLayer(l, o.shown)
   for (const l of p.layers) {
+    if (!included(l)) continue
     if (o.layerOnly ? o.layerOnly !== l.id && '@wrap:' + o.layerOnly !== l.id : !l.visible) continue
     if (!o.layerOnly) {
       finish()
@@ -371,7 +493,7 @@ function drawLayers(
           !!(o.draft || o.onion || o.bitmap),
           surface,
           (union) => {
-            for (const member of group.layers) drawLayer(member, union, 3, 'normal', true)
+            for (const member of group.layers) if (included(member)) drawLayer(member, union, 3, 'normal', true)
           },
           high,
         )
@@ -390,7 +512,9 @@ function drawLayers(
       drawLayer(l, c, 0)
       continue
     }
-    const limbs = p.layers.filter((v) => v.visible && joint.layers.includes(v.id) && value(v.opacity, t, p) > 0)
+    const limbs = p.layers.filter(
+      (v) => included(v) && v.visible && joint.layers.includes(v.id) && value(v.opacity, t, p) > 0,
+    )
     if (!limbs.includes(l)) continue
     if (limbs.length < 2) {
       drawLayer(l, c, 0)
@@ -421,7 +545,7 @@ function drawLayers(
       if (l !== limbs[0]) {
         const under = surface(1, canvas.width, canvas.height)
         for (const part of p.layers.slice(p.layers.indexOf(limbs[0]), p.layers.indexOf(l))) {
-          if (!part.visible) continue
+          if (!part.visible || !included(part)) continue
           if (limbs.includes(part)) drawLayer(part, under, 3, 'joint', true)
           else {
             const cover = surface(2, canvas.width, canvas.height)
@@ -461,6 +585,11 @@ function compositePlan(p: Project, t: number) {
     if (!l.visible) continue
     const opacity = value(l.opacity, t, p)
     if (opacity <= 0) continue
+    if (l.live?.panel) {
+      layers.push(l.id)
+      single = false
+      continue
+    }
     const group = l.blend !== 'source-over' || opacity < 100
     const paths = activeCell(l, t).paths
     if (!group && !paths.some(translucent) && (!l.morph || l.morph === 'hold')) continue
@@ -528,7 +657,16 @@ function drawFrame(c: CanvasRenderingContext2D, p: Project, t: number, o: Render
       return
     }
   }
-  if (!p.pixel && !o.layerOnly && !o.onion && !o.draft && !o.bitmap && o.clear !== false) {
+  if (
+    !p.pixel &&
+    !o.layerOnly &&
+    !o.ink &&
+    !o.onion &&
+    !o.draft &&
+    !o.bitmap &&
+    o.clear !== false &&
+    !p.layers.some((l) => l.live?.panel)
+  ) {
     const view: Matrix = o.view ?? [width / p.width, 0, 0, height / p.height, 0, 0]
     const washes = localWashes(p, t, view, width, height)
     if (washes) {
@@ -560,11 +698,13 @@ export function nativePixels(p: Project, t: number, o: RenderOptions = {}, targe
   if (board.height !== p.height) board.height = p.height
   const ctx = board.getContext('2d', { willReadFrequently: true })!
   const plain =
+    !!o.ink ||
     !!o.draft ||
     p.layers.some(
       (l) =>
         (o.layerOnly ? o.layerOnly === l.id : l.visible) &&
-        (finishes.has(l) ||
+        (l.live?.panel ||
+          finishes.has(l) ||
           looks.has(l) ||
           grids.has(l) ||
           l.blend !== 'source-over' ||
@@ -577,6 +717,7 @@ export function nativePixels(p: Project, t: number, o: RenderOptions = {}, targe
       selected: o.selected,
       bitmap: o.bitmap,
       layerOnly: o.layerOnly,
+      ink: o.ink,
       draft: o.draft,
       background: null,
     })
@@ -630,7 +771,14 @@ export function render(c: CanvasRenderingContext2D, p: Project, t: number, o: Re
   }
   c.restore()
 }
-export function snapshot(p: Project, t: number, max: number, layerOnly?: string, region?: number[]) {
+export function snapshot(
+  p: Project,
+  t: number,
+  max: number,
+  layerOnly?: string,
+  region?: number[],
+  ink?: InkFilter,
+) {
   if (region && (region.length !== 4 || !region.every(Number.isFinite) || region[2] <= 0 || region[3] <= 0))
     throw Error('区域需为 x,y,宽,高')
   const [x, y, w, h] = region ?? [0, 0, p.width, p.height]
@@ -641,6 +789,7 @@ export function snapshot(p: Project, t: number, max: number, layerOnly?: string,
   render(out.getContext('2d')!, p, t, {
     view: [sx, 0, 0, sy, -x * sx, -y * sy],
     layerOnly,
+    ink,
     background: layerOnly ? null : undefined,
   })
   return out

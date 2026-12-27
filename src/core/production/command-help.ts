@@ -30,6 +30,25 @@ const hints: Record<string, Record<string, string>> = {
     film: '整片拍表。返回 warnings 列出镜外的绑拍键',
   },
   camera: { frame: '机位和震动都可绑拍；数字为动作帧或本镜输出帧' },
+  panel: {
+    ...placement,
+    source:
+      '冻结并内嵌：{layers:[ID]}；选 action、shot 或 film:true。可用 {asset,version}、{panel:已有窗ID} 或 file:true 配合 CLI --source',
+    rect: '输出矩形 {x,y,w,h}；clip 为附加 SVG 路径',
+    timeKeys: '[{frame,source,ease?}]，按输出帧递增；空数组原速，一个键定格，源帧可递减',
+    camera: '[{frame,x,y,zoom:100,rotation:0}]，源画面中心像素、百分比、度',
+    clock: 'film 用全片绝对帧号，action 跟随本动作',
+    back: '背面源版，同 source；null 移除',
+    paper: '{anchor:[u,v],keys:[{frame,turn,curl}]}；正面 0，侧立 ±0.5，背面 ±1。卷边 ±1；null 关闭',
+    to: '不含结束帧',
+  },
+  voice: {
+    speaker: '程序用 c.mouth(人名) 读取 0–1 开度',
+    values: '从 from 开始的逐帧开度；也可用 analyze:true 配合 source',
+    closed: '人工锁闭 [{from,to}]，含起不含止。重新分析保留；传 [] 解锁',
+    source: '本动作对白 ID；query voices 返回换录后需要重排的区间',
+  },
+  lip: { closed: '手工闭口区间 [{from,to}]，含起不含止' },
   timing: { step: 'expose 保持 1–12 帧，如 60 fps 用 4 或 6' },
   crop: {
     path: 'SVG 路径；null 不裁切',
@@ -106,6 +125,7 @@ const hints: Record<string, Record<string, string>> = {
   glyph: { index: '第几个字，从 0 起；不改变层序', frame: '指定时给动作通道打键' },
   effect: {
     type: 'mask / solid / order / line / blur',
+    sourcePart: 'mask 只引用 source 内的同名分件；配 inverted:true 反向遮挡',
     radius: '模糊半径（工程像素），与 frame 和 ease 一起给半径打键',
     removeKey: '只移除指定帧的模糊键',
   },
@@ -117,7 +137,10 @@ const hints: Record<string, Record<string, string>> = {
     code: 'function draw(c,frame,p){…}；c.globalCompositeOperation: source-over / multiply 正片叠底 / screen 滤色 / destination-out 本层挖洞',
     params: '仅更新传入项；null 删参数，有键用 param',
     seed: '随机种子，null 恢复按层分配',
-    inputs: '接点别名 → {layer,point}',
+    inputs:
+      '别名 → {layer,point}，可接 c.point、c.guide 路径、c.basis 坐标系；读取 c.anchor、c.curve、c.transformOf。c.camera 为插值机位',
+    appearance: '{ranges:[{from,to}],skipOutside:true}，止帧不含。仅无状态且窗外无图形/接点/标记时声明可跳算',
+    appendGlyphs: '同字体、字重和后备字体时仅补缺字，保留已有轮廓',
     cords: '别名 → 连线 ID。c.cord(别名) 可读 points、parts、at(u)、tangent(u)',
     modules: '公用代码 ID 列表',
   },

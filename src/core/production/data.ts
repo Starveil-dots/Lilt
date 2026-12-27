@@ -29,6 +29,7 @@ export const externalSpec = z.object({
   width: pos,
   height: pos,
   audible: z.boolean(),
+  usesFilmFrames: z.boolean().optional(),
 })
 export type External = z.infer<typeof externalSpec>
 export const overrideSpec = z.object({
@@ -73,6 +74,20 @@ export const soundClipSpec = z.object({
   muted: z.boolean(),
 })
 export type SoundClip = z.infer<typeof soundClipSpec>
+export const silentRanges = z
+  .array(z.strictObject({ from: z.int().nonnegative(), to: z.int().positive() }))
+  .refine((v) => v.every((r) => r.from < r.to), '闭口窗需满足起帧小于结束帧')
+export const voiceSpec = z.object({
+  id: idSpec,
+  clip: idSpec,
+  speaker: name,
+  from: z.int().nonnegative(),
+  values: z.array(fraction).min(1),
+  closed: silentRanges,
+  source: idSpec.optional(),
+  recording: z.object({ sound: idSpec, start: at, offset: at, duration: pos, fps: pos.optional() }).optional(),
+})
+export type Voice = z.infer<typeof voiceSpec>
 export type Lane = z.infer<typeof laneSpec>
 const form = z.union([at, name])
 export const formsSpec = z.tuple([form, form, form, form])
@@ -81,6 +96,9 @@ export const mouthSpec = z.object({
   layer: idSpec,
   forms: formsSpec,
   vectors: z.array(z.array(shapeSpec)).length(4).optional(),
+  closed: silentRanges.optional(),
+  recording: voiceSpec.shape.recording,
+  source: idSpec.optional(),
 })
 export type MouthSet = z.infer<typeof mouthSpec>
 export const assetKind = z.enum(['character', 'costume', 'prop', 'set', 'action', 'shot'])
@@ -219,6 +237,7 @@ export const effectSpec = z.object({
   inverted: z.boolean().optional(),
   follow: z.boolean().optional(),
   maskOnly: z.boolean().optional(),
+  sourcePart: z.string().min(1).optional(),
   color: colorSpec.optional(),
   amount: fraction.optional(),
   line: z.enum(['screen', 'camera', 'normal']).optional(),
@@ -303,6 +322,7 @@ export const productionSpec = z.object({
   music: z.string().optional(),
   audio: z.array(soundClipSpec).refine(uniqueIDs).optional(),
   mouths: z.array(mouthSpec).optional(),
+  voices: z.array(voiceSpec).refine(uniqueIDs).optional(),
   links: z.array(instanceSpec).refine(uniqueIDs).optional(),
   angles: z.array(angleSpec).refine(uniqueIDs).optional(),
   turns: z.array(turnSpec).optional(),

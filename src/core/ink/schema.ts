@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { panelSpec } from './panel-data'
 import { shapeSpec, trackSpec, idSpec, cueSpec, colorSpec, pathData, fraction, easing } from '../primitives'
 
 export const tag = z.string().trim().min(1).max(160)
@@ -96,8 +97,18 @@ export const brushOptions = {
     .max(128)
     .optional(),
 }
+export const appearanceSpec = z
+  .strictObject({
+    ranges: z.array(z.strictObject({ from: z.number().nonnegative(), to: z.number().positive() })).max(2048),
+    skipOutside: z.boolean().optional(),
+  })
+  .refine(
+    (v) => v.ranges.every((r, i) => r.to > r.from && (!i || r.from >= v.ranges[i - 1].to)),
+    '出场窗按起点排序，不可重叠，区间含起帧不含结束帧',
+  )
 export const programSpec = z.object({
   ...brushOptions,
+  appearance: appearanceSpec.optional(),
   glyphs: glyphBank.optional(),
   outputScale: z.tuple([z.number().positive(), z.number().positive()]).optional(),
   modules: z.array(idSpec).optional(),
@@ -218,6 +229,7 @@ export type Glyph = z.infer<typeof glyphSpec>
 export const cropKeySpec = z.object({ ...instant, path: pathData.nullable(), ease: easing })
 export type CropKey = z.infer<typeof cropKeySpec>
 export const liveSpec = z.object({
+  panel: panelSpec.optional(),
   part: z.object({ owner: idSpec, name: tag }).optional(),
   points: anchorsSpec.optional(),
   cards: z.array(poseCel).optional(),

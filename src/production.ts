@@ -20,6 +20,9 @@ import { listAssets } from './core/production/references'
 import { assetsIndex, projectIndex, searchIndex } from './core/production/find'
 import { influence, readContext } from './core/production/scope'
 import { warningText } from './core/production/shot-clock'
+import { busyError, WorkError } from './remote-work'
+import { voiceWarnings, stale } from './core/production/voice'
+import { z } from 'zod'
 
 function checkReady(s: Studio, linked: boolean) {
   changeAllowed(get())
@@ -37,7 +40,11 @@ export async function importSound(
   const added = await addSound(clipProject(s.p, action), src, name, options)
   checkReady(s, linked)
   commitProduction('添加声音片段', clipProject(added.p, clipID(s.p)))
-  return { revision: get().revision, id: added.id }
+  const staleVoices = voiceWarnings(added.p)
+  const staleMouths = added.p.production?.mouths?.filter((m) => stale(added.p, m)).map((m) => m.layer)
+  if (staleVoices.length || staleMouths?.length)
+    notify('录音已更换，原口型仍保留。请在制作台核对开度与锁闭区间。')
+  return { revision: get().revision, id: added.id, staleVoices, staleMouths }
 }
 export async function lips(op: unknown, action?: string, linked = false, agent?: string) {
   const s = get()
@@ -51,7 +58,7 @@ export async function lips(op: unknown, action?: string, linked = false, agent?:
 
 export function changeAllowed(s: Studio) {
   if (s.preview || s.busy || s.aiRunning || s.team.some(working))
-    throw Error('请先完成当前预览、绘制或导出，再调整工程结构')
+    throw busyError(s.preview ? 'preview' : s.busy ? 'editor' : 'drawing')
 }
 export function commitProduction(
   label: string,
@@ -127,7 +134,7 @@ export async function modelCommands(data: unknown, title: string, preview: boole
   }
   ensure()
   await preloadOperation(s.p, data)
-  const ops = await prepareText(s.p, data)
+  const ops = await prepareText(s.p, data, s.revision)
   ensure()
   const result = await executeAsync(s.p, ops, undefined, ensure)
   ensure()
@@ -156,7 +163,7 @@ export async function dispatchAsync(cmd: StudioCommand | StudioCommand[], title?
   try {
     changeAllowed(s)
     await preloadOperation(s.p, cmd)
-    const ops = await prepareText(s.p, cmd)
+    const ops = await prepareText(s.p, cmd, s.revision)
     checkReady(s, false)
     const result = await executeAsync(s.p, ops, undefined, () => checkReady(s, false))
     checkReady(s, false)
@@ -271,7 +278,11 @@ async function inspect(s: Studio, o: Query = {}, aborted?: () => boolean) {
     const assets = assetsIndex(await listAssets())
     return searchIndex([...project, ...assets], o.text ?? o.id ?? '', o.limit)
   }
-  if (o.shot && o.topic && [...inkTopics, 'style', 'letters', 'beats', 'grades'].includes(o.topic)) {
+  if (
+    o.shot &&
+    o.topic &&
+    [...inkTopics, 'style', 'letters', 'beats', 'grades', 'voices', 'panels', 'audio'].includes(o.topic)
+  ) {
     const view = productionView(p, { shot: o.shot }),
       at = o.time ?? 0
     if (!Number.isFinite(at) || at < 0 || at >= view.frames) throw Error('查询时间超出镜头')
@@ -303,7 +314,11 @@ async function inspect(s: Studio, o: Query = {}, aborted?: () => boolean) {
   }
   return queryProject(p, o)
 }
-export async function productionRequest(req: RemoteRequest, aborted?: () => boolean) {
+export async function productionRequest(
+  req: RemoteRequest,
+  aborted?: () => boolean,
+  progress?: (fraction: number, stage: string, frame: number, total: number) => void,
+) {
   const s = get()
   if (req.cmd === 'query') {
     const o = req.payload as Query
@@ -324,16 +339,22 @@ export async function productionRequest(req: RemoteRequest, aborted?: () => bool
       ...(data && typeof data === 'object' && 'warnings' in data ? { warnings: data.warnings } : {}),
     }
   }
-  if (s.modal || editingGesture()) throw Error('编辑器正在修改工程')
+  if (s.modal || editingGesture()) throw busyError(s.modal === 'export' ? 'desktop-render' : 'editor')
   if (req.revision === undefined) throw Error('请先读取 state，提交制作操作时带上 revision')
   if (req.cmd === 'revert') return revertSubmission({ id: req.id, agent: req.agent })
   const one = Array.isArray(req.payload) && req.payload.length === 1 ? req.payload[0] : req.payload
   if (req.agent !== undefined && (!req.agent.trim() || req.agent.length > 64))
     throw Error('请使用 1–64 字的成员名')
   const who = req.agent?.trim() || '制作台 AI'
+  if (req.guard && one?.op === 'lip') throw Error('口型粗排请单独提交，不使用程序层返修窗')
   if (one?.op === 'lip') return lips(one, req.action, true, who)
   await preloadOperation(s.p, req.payload)
-  const ops = await prepareText(clipProject(s.p, req.action), req.payload)
+  const ops = await prepareText(
+    clipProject(s.p, req.action),
+    req.payload,
+    s.revision,
+    req.guard ? undefined : req.project,
+  )
   const ensure = () => {
     if (aborted?.()) throw Error('制作指令已取消，未提交')
     checkReady(s, true)
@@ -342,5 +363,47 @@ export async function productionRequest(req: RemoteRequest, aborted?: () => bool
   ensure()
   const result = await executeAsync(s.p, ops, req.action, ensure)
   ensure()
+  if (req.guard !== undefined) {
+    const guard = z
+      .strictObject({
+        layer: z.string().min(1),
+        from: z.int().nonnegative(),
+        to: z.int().positive(),
+        tolerance: z.number().min(0).max(255).default(0),
+        film: z.boolean().optional(),
+        baseline: z.enum(['current', 'previous', 'file']).default('current'),
+      })
+      .parse(req.guard)
+    const base = guard.baseline === 'previous' ? s.past.at(-1)?.p : s.p
+    if (!base || (guard.baseline === 'file' && !req.project)) throw Error('找不到返修基线')
+    const { compare } = await import('./core/production/review-images')
+    const r = await compare(
+      base,
+      guard.baseline === 'file' ? req.project! : '',
+      { allow: [guard.from, guard.to], layer: guard.layer, tolerance: guard.tolerance },
+      { film: guard.film },
+      (n, label, f, t) => {
+        ensure()
+        progress?.(n, label, f, t)
+      },
+      req.action,
+      result.p,
+    )
+    ensure()
+    const bounds = r.guard!.outside
+    if (bounds.count)
+      throw new WorkError(
+        '已拦截本次提交：' +
+          guard.layer +
+          ' 窗外变化 ' +
+          bounds.count +
+          ' 帧，首尾 F' +
+          bounds.first +
+          ' / F' +
+          bounds.last,
+        { code: 'LILT_OUTSIDE_RANGE', guard: r.guard, documentId: s.documentId, revision: s.revision },
+      )
+    return { ...finishExecution(s, result, req.action, req.name, who), guard: r.guard }
+  }
   return finishExecution(s, result, req.action, req.name, who)
 }

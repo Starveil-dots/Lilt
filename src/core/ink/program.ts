@@ -6,7 +6,9 @@ import { anchorsSpec, type Program } from './schema'
 import { clockAt, score } from './score'
 import { cacheDescription } from '../production/cache-key'
 import { samplingTime } from '../production/timing'
-import { clipID } from '../production/data'
+import { clipID, type Shot } from '../production/data'
+import { cameraAt, cameraPose, cameraRate } from '../production/cuts'
+import { mouthValues } from './live-inputs'
 import type { VectorPacket } from './machine'
 
 type Start = Awaited<ReturnType<typeof import('./machine').startMachine>>
@@ -29,6 +31,7 @@ export async function preparePrograms(p: Project) {
   if ([p, ...(p.clips ?? [])].some((c) => c.layers.some((l) => l.live?.program))) await initPrograms()
 }
 export type Recipe = {
+  skipped?: boolean
   metrics?: { bytes: number; ms: number; steps: number; warning?: string }
   paths: Shape[]
   points: z.infer<typeof anchorsSpec>
@@ -43,7 +46,11 @@ export function retainedPaths(r: Recipe, split?: Set<string>) {
   const separated = new Set(named.filter((k) => split.has(k)).flatMap((k) => r.parts[k]))
   return r.all.filter((s) => !separated.has(s))
 }
-type FrameInput = { anchors?: Record<string, [number, number]>; cords?: Record<string, [number, number][][]> }
+type FrameInput = {
+  anchors?: Record<string, [number, number]>
+  cords?: Record<string, [number, number][][]>
+  axes?: Record<string, Matrix>
+}
 type Entry = {
   program: Program
   layer: string
@@ -51,6 +58,9 @@ type Entry = {
   sources: unknown[]
   fixed: string
   code: string
+  usesVoice: boolean
+  usesCamera: boolean
+  shot?: Shot
   box?: Machine
   heap?: number
   sampled?: number
@@ -103,7 +113,8 @@ export function vectorSlot(p: Project, l: Layer, view?: unknown) {
   return {
     token: e,
     fixed: e.constant,
-    identity: () => cacheDescription([1, e.layer, pr, JSON.parse(e.fixed), e.code, e.sources]),
+    // Only glyph-bearing packets need to refresh the per-character stroke map.
+    identity: () => cacheDescription([pr.glyphs ? 2 : 1, e.layer, pr, JSON.parse(e.fixed), e.code, e.sources]),
     hot: (t: number) => !!cached(e, e.constant ? 'still' : input(p, e, t, {})),
     read: (at: number, raw: string) => {
       const { key, json, metrics } = JSON.parse(raw)
@@ -117,6 +128,9 @@ export function vectorSlot(p: Project, l: Layer, view?: unknown) {
   }
 }
 export function standalone(r: Recipe) {
+  return JSON.stringify({ key: inputs.get(r), metrics: r.metrics, json: recipeOutput(r) })
+}
+export function recipeOutput(r: Recipe) {
   const ids = new Map<string, number>(),
     extra: string[] = []
   function ref(d: string) {
@@ -143,11 +157,7 @@ export function standalone(r: Recipe) {
     }
     return { ...style, m: matrix ?? 0, d: ref(d), cut, section: sections.get(shape) }
   })
-  return JSON.stringify({
-    key: inputs.get(r),
-    metrics: r.metrics,
-    json: JSON.stringify({ shapes, points: r.points, stats: r.stats, clipSets, added: [], extra }),
-  })
+  return JSON.stringify({ shapes, points: r.points, stats: r.stats, clipSets, added: [], extra })
 }
 export const programEpoch = () => serial
 export const availableAt = (result: Recipe, epoch: number) => (written.get(result) ?? Infinity) <= epoch
@@ -218,6 +228,10 @@ function staticScene(code: string) {
     'slot',
     'since',
     'anchor',
+    'camera',
+    'mouth',
+    'transformOf',
+    'curve',
     ...signature[1]
       .split(',')
       .slice(1)
@@ -272,7 +286,21 @@ function compile(p: Project, l: Layer, pr: Program, actors: Layer[], prev?: Entr
   const flat = p.production?.flat
   const assets = flat?.drawings
   const grid = score(p)
-  const revision: unknown[] = [p.fps, p.width, p.height, p.frames, p.loop, flat?.modules, assets, grid]
+  const shot = view as Shot | undefined
+  const revision: unknown[] = [
+    p.fps,
+    p.width,
+    p.height,
+    p.frames,
+    p.loop,
+    flat?.modules,
+    assets,
+    grid,
+    p.production?.voices,
+    p.production?.cameras,
+    shot,
+    p.production?.filmFps,
+  ]
   for (const actor of actors) revision.push(actor.live?.cards)
   if (pr.sequence && Object.keys(pr.inputs ?? {}).length) {
     revision.push(p.layers, p.production, view)
@@ -295,6 +323,11 @@ function compile(p: Project, l: Layer, pr: Program, actors: Layer[], prev?: Entr
     })
     .join('\n;\n')
   const [sx, sy] = pr.outputScale ?? [1, 1]
+  const usesVoice = /\bmouth\b/.test(pr.code) || /\bmouth\b/.test(modules)
+  const usesCamera = /\bcamera\b/.test(pr.code) || /\bcamera\b/.test(modules)
+  if (usesVoice || (pr.sequence && Object.keys(pr.inputs ?? {}).length)) sources.push(p.production?.voices)
+  if (usesCamera || (pr.sequence && Object.keys(pr.inputs ?? {}).length))
+    sources.push(cameraAt(p, shot), shot?.from, shot?.to, shot?.reverse, shot?.speed, cameraRate(p, shot))
   const normal = sx === 1 && sy === 1 ? undefined : resizer(1 / sx, 1 / sy)
   const art = Object.fromEntries(
     Object.entries(pr.uses ?? {}).map(([name, id]) => [name, assets?.find((a) => a.id === id)]),
@@ -340,6 +373,9 @@ function compile(p: Project, l: Layer, pr: Program, actors: Layer[], prev?: Entr
   const isStatic = staticScene(pr.code)
   const entry: Entry = {
     program: pr,
+    usesVoice,
+    usesCamera,
+    shot,
     layer: l.id,
     revision,
     sources,
@@ -509,7 +545,7 @@ function convert(
     metrics: { bytes: bytes ?? json.length + (tape?.byteLength ?? 0), ms: ms ?? 0, steps: steps ?? 0, warning },
   }
 }
-function input(p: Project, e: Entry, at: number, { anchors = {}, cords }: FrameInput) {
+function input(p: Project, e: Entry, at: number, { anchors = {}, cords, axes }: FrameInput) {
   const params = Object.fromEntries(
     Object.entries(e.program.parameters).map(([k, v]) => [k, value(v.track, at, p)]),
   )
@@ -525,7 +561,22 @@ function input(p: Project, e: Entry, at: number, { anchors = {}, cords }: FrameI
         parts.map((path) => path.map(([x, y]) => [x / scale[0], y / scale[1]])),
       ]),
     )
-  return JSON.stringify({ frame: at, params, anchors, cords, ...clockAt(p, at) })
+  if (scale && axes)
+    axes = Object.fromEntries(
+      Object.entries(axes).map(([id, m]) => [id, mul([1 / scale[0], 0, 0, 1 / scale[1], 0, 0], m)]),
+    )
+  const mouths = e.usesVoice ? mouthValues(p, at) : undefined
+  let camera
+  if (e.usesCamera) {
+    const shot = e.shot
+    const cam = cameraAt(p, shot)
+    const t = shot?.camera
+      ? ((shot.reverse ? shot.to - 1 - at : at - shot.from) * cameraRate(p, shot)) / p.fps / shot.speed
+      : at
+    const q = cam?.enabled ? cameraPose(cam, p, t) : { x: p.width / 2, y: p.height / 2, zoom: 100, rotation: 0 }
+    camera = { x: q.x / (scale?.[0] ?? 1), y: q.y / (scale?.[1] ?? 1), zoom: q.zoom, rotation: q.rotation }
+  }
+  return JSON.stringify({ frame: at, params, anchors, cords, axes, mouths, camera, ...clockAt(p, at) })
 }
 function remember(e: Entry, at: number, key: string, result: Recipe) {
   if (at === e.through) e.through++
@@ -667,7 +718,7 @@ export function pendingProgram(p: Project, t: number) {
  * images or file handles, just the same immutable inputs as the local VM. */
 export function sequenceFeed(p: Project, l: Layer, end: number, first = 0) {
   const program = l.live?.program
-  if (!program?.enabled || Object.keys(program.inputs ?? {}).length) return
+  if (!program?.enabled || Object.keys(program.inputs ?? {}).length || program.appearance?.skipOutside) return
   const e = acquire(p, l, program)
   if (e.evicted || end > 720 || end <= 0) return
   const token = e.refs
@@ -742,6 +793,35 @@ function rewind(e: Entry) {
   e.last = -1
   e.through = 0
 }
+export function onStage(program: Program, frame: number) {
+  return program.appearance?.ranges.some((r) => r.from <= frame && frame < r.to) ?? true
+}
+
+// Suppression is an explicit promise that the brush produces no off-stage
+// geometry or signals. Known downstream readers override that promise.
+export function drivesScene(p: Project, id: string) {
+  return (
+    p.layers.some(({ live }) => {
+      const c = live?.cord
+      return (
+        live?.part?.owner === id ||
+        live?.dock?.source.layer === id ||
+        c?.start.layer === id ||
+        c?.end?.layer === id ||
+        c?.wrap?.layer === id ||
+        c?.groundLayer === id ||
+        Object.values(live?.program?.inputs ?? {}).some((i) => i.layer === id)
+      )
+    }) ||
+    !!p.production?.flat?.grades.some(
+      (g) => (g.rim?.signal || g.rim?.signals?.length) && (!g.layers.length || g.layers.includes(id)),
+    )
+  )
+}
+export function skipProgram(p: Project, l: Layer, at: number) {
+  const pr = l.live?.program
+  return !!(pr?.appearance?.skipOutside && !pr.sequence && !onStage(pr, at) && !drivesScene(p, l.id))
+}
 export function runProgram(
   p: Project,
   l: Layer,
@@ -752,6 +832,7 @@ export function runProgram(
   view?: unknown,
 ): Recipe {
   if (!program || !engine) throw Error('程序画笔尚未准备好')
+  if (skipProgram(p, l, t)) return { paths: [], points: {}, parts: {}, stats: {}, all: [], skipped: true }
   let attempted = t
   try {
     const e = acquire(p, l, program, view)

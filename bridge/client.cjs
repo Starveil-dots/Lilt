@@ -91,7 +91,11 @@ async function request(request, write) {
           await write(Buffer.from(res.chunk, 'base64'))
           continue
         }
-        if (!res.ok) throw Error(res.error || '请求失败')
+        if (!res.ok) {
+          const error = Error(res.error || '请求失败')
+          if (res.details) Object.assign(error, { code: res.details.code, details: res.details })
+          throw error
+        }
         return res.data
       }
     }

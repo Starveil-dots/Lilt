@@ -5,6 +5,7 @@ const { readProjectFile, compress } = require('./project-io.cjs')
 const { randomUUID } = require('node:crypto')
 const { videoEncoder } = require('./video.cjs')
 const { discard, sweepEmpty } = require('./render-temp.cjs')
+const { checkSidecars, publish } = require('./sidecar.cjs')
 const { ffmpeg } = require('./assist.cjs')
 const basename = (name) =>
   String(name)
@@ -157,7 +158,7 @@ class FileSession {
     this.batch = dir
     return dir
   }
-  async begin({ name, kind, fps, frames, audio, assembled, variant }) {
+  async begin({ name, kind, fps, frames, audio, assembled, variant, wav }) {
     if (this.job) throw Error('请等待上一个导出任务结束')
     const job = { kind }
     if (kind === 'sequence') {
@@ -185,6 +186,10 @@ class FileSession {
         })
     if (o.canceled) return null
     job.output = o.filePath
+    if (wav && video) {
+      await checkSidecars(job.output)
+      job.wav = true
+    }
     await sweepEmpty(path.dirname(job.output), job.output).catch(() => {})
     job.partial = path.join(path.dirname(job.output), '.lilt-' + randomUUID() + '.' + ext)
     if (video && !assembled) job.video = await videoEncoder(ffmpeg, job.partial, { kind, fps, frames, audio })
@@ -213,7 +218,7 @@ class FileSession {
       await j.file.writeFile(bytes)
     }
   }
-  async finish(cancel) {
+  async finish(cancel, wave) {
     const j = this.job
     if (!j) return ''
     try {
@@ -221,7 +226,10 @@ class FileSession {
       else if (j.file) await j.file.close()
       if (!cancel) {
         if (!j.file && !j.video) throw Error('没有收到输出数据')
-        await fs.rename(j.partial, j.frame || j.output)
+        if (j.wav && !wave) throw Error('编码前 WAV 未送达')
+        await publish(j.output, j.wav ? JSON.parse(wave) : undefined, () =>
+          fs.rename(j.partial, j.frame || j.output),
+        )
         this.last = j.output
       }
       return j.output

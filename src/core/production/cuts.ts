@@ -160,6 +160,11 @@ export function timeline(p: Project): Segment[] {
 }
 type View = { root: Project; segments: Segment[]; scope: Scope }
 const views = new WeakMap<Project, View>()
+// A shot from another action or file can play at a different output rate.
+// Keep the parent clock on this view, never on the saved asset.
+const outputRates = new WeakMap<Shot, number>()
+export const cameraRate = (p: Project, shot?: Shot) =>
+  (shot && outputRates.get(shot)) ?? p.production?.filmFps ?? p.fps
 export function productionView(source: Project, scope: Scope = {}): Project {
   if (scope.raw && (scope.shot || scope.film)) throw Error('原画视图不能同时指定镜头')
   if (scope.raw) return { ...source, production: undefined }
@@ -181,6 +186,11 @@ export function productionView(source: Project, scope: Scope = {}): Project {
     segments = [{ ...s, start: 0, end: s.frames }]
   }
   if (!segments.length) throw Error('请先添加镜头')
+  for (const row of segments)
+    if (row.shot.camera) {
+      row.shot = { ...row.shot }
+      outputRates.set(row.shot, row.fps)
+    }
   const start = segments[0],
     master = source.production?.music
   const music = master && !['none', 'shots'].includes(master) ? clipProject(source, master).audio : undefined
@@ -224,7 +234,7 @@ export async function readyFrame(p: Project, time: number) {
 }
 export function shotFrame(p: Project, time: number) {
   const v = views.get(p)
-  if (!v) return { p, t: time, shot: undefined, local: time }
+  if (!v) return { p, t: time, shot: undefined, local: time, filmTime: time }
   const row = v.segments.find((s) => time < s.end) ?? v.segments.at(-1)!
   const { shot } = row,
     local = clamp(time - row.start, 0, row.frames - 1e-6)
@@ -236,7 +246,7 @@ export function shotFrame(p: Project, time: number) {
   )
   const globalStart = v.scope.shot ? timeline(v.root).find((q) => q.shot.id === shot.id)!.start : row.start
   const scene = filmScored(v.root, sourceScene(v.root, shot), shot, globalStart / row.fps)
-  return { p: scene, t, local, shot }
+  return { p: scene, t, local, shot, filmTime: globalStart + local }
 }
 export function editCut(p: Project, cmd: CutCommand) {
   const b = book(p)

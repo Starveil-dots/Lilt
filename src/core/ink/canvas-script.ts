@@ -204,6 +204,26 @@ export const painter = String.raw`
   const c={
     width,height,fps,get frame(){return frame},get time(){return frame/fps},get beat(){return beat},get slot(){return slot},
     canvas:{width,height},random:rand,score,cards,drawings:art,
+    get camera(){return Object.freeze({...now.camera})},
+    mouth(name){return Object.hasOwn(now.mouths??{},name)?now.mouths[name]:0},
+    basis(name){
+      if(!String(name))throw Error("变换需要名称")
+      ;(stats.$axes??=Object.create(null))[String(name)]=s.m.slice()
+      points[String(name)]=xy(s.m,0,0)
+    },
+    guide(name,path){
+      this.basis(name)
+      const data=Array.isArray(path)?path.map(p=>[num(p[0]),num(p[1])]):pathstr(path)
+      if(typeof data!=="string"&&!Array.isArray(data))throw Error("曲线需要 SVG、Path2D 或坐标数组")
+      ;(stats.$guides??=Object.create(null))[String(name)]=data
+    },
+    transformOf(key){
+      const m=now.axes?.[key]
+      if(!Array.isArray(m))throw Error("没有变换输入："+key)
+      const apply=(x,y)=>{const v=xy(m,num(x),num(y));return Object.assign(v,{x:v[0],y:v[1]})}
+      return Object.freeze({a:m[0],b:m[1],c:m[2],d:m[3],e:m[4],f:m[5],apply,matrix:Object.freeze(m.slice())})
+    },
+    curve(key){return this.cord(key)},
     since(n){
       if(!score)throw Error("c.since 需要逐拍表");
       const pos=num(n)-score.s0/score.division;
@@ -240,10 +260,10 @@ export const painter = String.raw`
        return Object.assign(a.slice(),{x:a[0],y:a[1]})
     },
     mark(name,value){stats[String(name)]=value},
-    letter(char,x,y,w,h){
+    letter(char,x,y,w,h,stroke){
       const q=[[x,y],[x+w,y],[x,y+h],[x+w,y+h]].map(p=>xy(s.m,num(p[0]),num(p[1])))
       const xs=q.map(p=>p[0]),ys=q.map(p=>p[1])
-      ;(stats.letters??=[]).push({char:String(char),min:[Math.min(...xs),Math.min(...ys)],max:[Math.max(...xs),Math.max(...ys)]})
+      ;(stats.letters??=[]).push({char:String(char),min:[Math.min(...xs),Math.min(...ys)],max:[Math.max(...xs),Math.max(...ys)],stroke})
     },
     save(){stack.push({
       fillStyle:s.fillStyle,strokeStyle:s.strokeStyle,lineWidth:s.lineWidth,lineJoin:s.lineJoin,lineCap:s.lineCap,

@@ -1,5 +1,6 @@
 import { reserveInk, mapInk, mappedInk } from '../ink/exchange'
 import { flat } from '../ink/score'
+import { shareWindows } from '../ink/panel-archive'
 import { z } from 'zod'
 import { type Project, type Cel, type Layer, projectSpec, layer, uid, pruneAssets } from '../model'
 import { actions, clipProject } from '../clips'
@@ -22,6 +23,7 @@ export type CatalogItem = {
   bytes: number
   created: string
   audible: boolean
+  usesFilmFrames?: boolean
   layerNames: string[]
   actions: string[]
   expressions: string[]
@@ -283,7 +285,7 @@ export function savedScene(p: Project) {
   return q
 }
 export function serializeProject(p: Project, unsaved?: boolean) {
-  const data = savedScene(p)
+  const data = shareWindows(savedScene(p))
   return JSON.stringify(unsaved === undefined ? data : { ...data, unsaved })
 }
 function graftAssets(p: Project, link: Instance, source: Project) {
@@ -709,5 +711,6 @@ export function externalRecord(row: CatalogItem, locked: boolean): External {
     width: row.width,
     height: row.height,
     audible: row.audible,
+    usesFilmFrames: row.usesFilmFrames,
   }
 }

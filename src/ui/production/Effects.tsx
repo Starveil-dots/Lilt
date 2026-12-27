@@ -22,6 +22,7 @@ export function Effects() {
   const [children, group] = useState(false)
   const [ref, choose] = useState(p.layers.find((l) => l.id !== active)?.id ?? '')
   const [front, above] = useState(true)
+  const [part, setPart] = useState('')
   const [from, start] = useState<Moment>(0),
     [to, end] = useState<Moment>(p.frames)
   const [color, ink] = useState('#000000'),
@@ -47,6 +48,7 @@ export function Effects() {
   }
   const fresh = (m: Effect['type']) => {
     mode(m)
+    setPart('')
     select('')
     if (m === 'order') {
       start(Math.floor(time))
@@ -66,6 +68,7 @@ export function Effects() {
     start(e.fromWhen ?? e.from)
     end(e.toWhen ?? e.to)
     choose(e.source ?? e.relative ?? '')
+    setPart(e.sourcePart ?? '')
     above(e.front ?? true)
     ink(e.color ?? '#000000')
     level((e.amount ?? 1) * 100)
@@ -85,6 +88,7 @@ export function Effects() {
       from,
       to,
       source: type === 'mask' ? ref : undefined,
+      sourcePart: type === 'mask' ? part.trim() || null : undefined,
       relative: ref,
       front,
       color,
@@ -166,7 +170,24 @@ export function Effects() {
             {type === 'mask' ? (
               <>
                 <Field title="遮罩来源">
-                  <LayerChoice p={p} label="遮罩来源" none="请选择" selected={ref} onChange={choose} />
+                  <LayerChoice
+                    p={p}
+                    label="遮罩来源"
+                    none="请选择"
+                    selected={ref}
+                    onChange={(value) => {
+                      choose(value)
+                      setPart('')
+                    }}
+                  />
+                </Field>
+                <Field title="来源分件">
+                  <input
+                    aria-label="来源分件"
+                    placeholder="留空用整层"
+                    value={part}
+                    onChange={(e) => setPart(e.target.value)}
+                  />
                 </Field>
                 <label className="check">
                   <input type="checkbox" checked={follow} onChange={(e) => stick(e.target.checked)} />
@@ -180,7 +201,11 @@ export function Effects() {
                   <input type="checkbox" checked={maskOnly} onChange={(e) => hide(e.target.checked)} />
                   来源只做遮罩，不显示
                 </label>
-                <small>选阴影为目标，选身体为来源，阴影只会出现在身体内部。</small>
+                <small>
+                  {part
+                    ? '只用这个分件随帧变化的轮廓。反向遮罩会避开它；没有该分件时轮廓为空。'
+                    : '填入 c.part 或 c.section 的名称可只引用局部，不必添加图层。'}
+                </small>
               </>
             ) : type === 'order' ? (
               <>

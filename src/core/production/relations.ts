@@ -1,4 +1,5 @@
 import { verifyInk } from '../ink/validate'
+import { shiftVoices } from './live-time'
 import type { Project, Track, Cue } from '../model'
 import type { Production, Rig, Camera, Instance } from './data'
 export const localClips = (l: Instance) => [...Object.values(l.clips), ...Object.keys(l.takes ?? {})]
@@ -65,6 +66,7 @@ export function checkRelations(p: Project) {
   }
   for (const a of b.audio ?? []) if (a.clip !== '@film') get(a.clip)
   for (const v of b.mouths ?? []) has(v.clip, v.layer, '口型设置')
+  for (const v of b.voices ?? []) get(v.clip)
   for (const fx of b.effects ?? []) {
     get(fx.clip)
     if (fx.type === 'solid' && !fx.color) throw Error('单色效果缺少颜色')
@@ -174,6 +176,7 @@ export function scaleMotion(p: Project, ratio: number) {
         }
   }
   for (const k of b.turns ?? []) if (k.clip === clip) k.at *= ratio
+  shiftVoices(p, clip, (t) => t * ratio, ratio)
   for (const a of b.audio ?? [])
     if (a.clip === clip) {
       a.start *= ratio
@@ -295,6 +298,7 @@ export function dropMotion(p: Project, id: string) {
   b.exposures = b.exposures.filter((v) => v.clip !== id)
   b.audio = b.audio?.filter((v) => v.clip !== id)
   b.mouths = b.mouths?.filter((v) => v.clip !== id)
+  b.voices = b.voices?.filter((v) => v.clip !== id)
   b.angles = b.angles?.filter((v) => v.clip !== id)
   b.turns = b.turns?.filter((v) => v.clip !== id)
   b.effects = b.effects?.filter((v) => v.clip !== id)
@@ -337,9 +341,18 @@ export function duplicateMotion(b: Production, o: CopyOpts) {
   const active = <T extends { clip: string }>(a: T) => a.clip === old
   const copy = <T extends { id: string; clip: string }>(list: T[]) =>
     list.map((a) => ({ ...a, id: uid(), clip: next }))
+  const sounds = new Map<string, string>()
   if (still === undefined) {
     q.exposures = [...b.exposures, ...b.exposures.filter(active).map((e) => ({ ...e, clip: next }))]
-    if (b.audio) q.audio = [...b.audio, ...copy(b.audio.filter(active))]
+    if (b.audio)
+      q.audio = [
+        ...b.audio,
+        ...b.audio.filter(active).map((a) => {
+          const id = uid()
+          sounds.set(a.id, id)
+          return { ...a, clip: next, id }
+        }),
+      ]
     if (b.strips)
       q.strips = [
         ...b.strips,
@@ -375,7 +388,27 @@ export function duplicateMotion(b: Production, o: CopyOpts) {
         return still === undefined ? e : { ...e, from: 0, to: o.frames }
       }),
     ]
-  if (b.mouths) q.mouths = [...b.mouths, ...b.mouths.filter(active).map((v) => ({ ...v, clip: next }))]
+  if (b.mouths)
+    q.mouths = [
+      ...b.mouths,
+      ...b.mouths.filter(active).map((v) => ({ ...v, clip: next, source: v.source && sounds.get(v.source) })),
+    ]
+  if (b.voices)
+    q.voices = [
+      ...b.voices,
+      ...b.voices.filter(active).map((v) => {
+        const base = { ...v, id: uid(), clip: next, source: v.source && sounds.get(v.source) }
+        if (still === undefined) return base
+        const shut = v.closed.some((r) => r.from <= still && still < r.to)
+        return {
+          ...base,
+          recording: undefined,
+          from: 0,
+          closed: [],
+          values: Array(o.frames).fill(shut ? 0 : (v.values[Math.floor(still) - v.from] ?? 0)),
+        }
+      }),
+    ]
   const angles = b.angles?.filter(active) ?? [],
     aliases = new Map(angles.map((a) => [a.id, uid()]))
   if (angles.length)

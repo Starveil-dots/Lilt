@@ -1,6 +1,7 @@
 import packedRuntime from '../../generated/player.gz.txt?raw'
 import { actions } from './clips'
 import { neededInk } from './ink/exchange'
+import { shareWindows } from './ink/panel-archive'
 import { type Project, layer, pruneAssets } from './model'
 import { type Shot, clipID } from './production/data'
 import { readScene, sceneKey } from './production/external'
@@ -28,6 +29,7 @@ function clean(p: Project, shots?: Shot[], background?: string | null, language?
           ...b,
           audio: undefined,
           mouths: undefined,
+          voices: b.voices?.filter(within).map((v) => ({ ...v, source: undefined, recording: undefined })),
           music: undefined,
           links: undefined,
           poses: undefined,
@@ -83,7 +85,7 @@ function clean(p: Project, shots?: Shot[], background?: string | null, language?
     copy.production.flat = bank
   }
   pruneAssets(copy)
-  return copy
+  return shareWindows(copy)
 }
 export async function standalone(
   p: Project,

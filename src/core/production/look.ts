@@ -32,6 +32,7 @@ export const effectCommand = z.strictObject({
   from: moment.optional(),
   to: moment.optional(),
   source: z.string().optional(),
+  sourcePart: z.string().trim().min(1).nullable().optional(),
   inverted: z.boolean().optional(),
   follow: z.boolean().optional(),
   maskOnly: z.boolean().optional(),
@@ -84,6 +85,8 @@ export function editEffect(p: Project, o: z.infer<typeof effectCommand>) {
   }
   if (type === 'mask') {
     e.source = layerBy(p, o.source ?? old?.source ?? '').id
+    e.sourcePart = o.sourcePart === null ? undefined : (o.sourcePart ?? old?.sourcePart)
+    if (e.sourcePart && !layerBy(p, e.source).live) throw Error('指定分件需要程序层、动态画稿或分件图层')
     if (layers.has(e.source)) throw Error('图层不能遮罩自身')
     e.maskOnly = o.maskOnly ?? old?.maskOnly ?? false
     e.inverted = o.inverted ?? old?.inverted ?? false
@@ -154,7 +157,7 @@ export type Look = {
   blur?: number
   lineScale?: number
   inks?: { color: string; amount: number }[]
-  masks?: { id: string; inverted: boolean }[]
+  masks?: { id: string; inverted: boolean; part?: string }[]
   joint?: Join
 }
 export const looks = new WeakMap<Layer, Look>()
@@ -194,7 +197,7 @@ export function beforeLens(frame: Project, original: Project, mats: Map<string, 
       if (e.maskOnly) source.visible = false
       for (const id of e.layers) {
         const l = layerBy(frame, id)
-        ;(style(l).masks ??= []).push({ id: source.id, inverted: !!e.inverted })
+        ;(style(l).masks ??= []).push({ id: source.id, inverted: !!e.inverted, part: e.sourcePart })
         if (e.follow) follow.set(id, source.id)
       }
     }

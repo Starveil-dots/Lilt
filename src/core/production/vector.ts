@@ -4,6 +4,8 @@ import { transform, value } from '../motion'
 import { localPaths } from '../morph'
 import { looks, type Look } from './look'
 import { hexByte } from '../images'
+import { panelFrames, panelScene, includedLayer, type PanelFrame } from './panel-state'
+import { gradedBackground } from '../ink/grade'
 const esc = (s: string) =>
   s.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
 function svgShape(s: Shape, id: string) {
@@ -62,12 +64,14 @@ function colour(c: string, inks: Look['inks'], solid?: string) {
   }
   return '#' + rgb.map((v) => hexByte(Math.round(v))).join('') + alpha
 }
+import { selectInk } from '../ink/trace'
 function draw(
   l: Layer,
   p: Project,
   t: number,
   key: string,
   mode: 'normal' | 'contour' | 'joined' | 'white' | 'black' = 'normal',
+  part?: string,
 ) {
   const fx = looks.get(l),
     joint = fx?.joint
@@ -79,7 +83,7 @@ function draw(
   ]
   const tone = (c: string) =>
     colour(c, fx?.inks, mode === 'white' ? '#ffffff' : mode === 'black' ? '#000000' : undefined)
-  const content = localPaths(l, p, t)
+  const content = selectInk(l, localPaths(l, p, t), part ? { layer: l.id, part, mode: 'only' } : undefined)
     .map((raw, i) => {
       const border = raw.fill || raw.gradient
       if (mode === 'contour' && (!border || !joint)) return ''
@@ -155,13 +159,74 @@ function draw(
     .join('\n')
   return `<g transform="matrix(${fixed === undefined ? m.join(' ') : '1 0 0 1 0 0'})" opacity="${clamp(value(l.opacity, t, p) / 100, 0, 1)}">\n${content}\n</g>`
 }
-export function vectorLayer(l: Layer, p: Project, t: number, i: number, meta: string, joined = false) {
-  let content = draw(l, p, t, 'g' + i, joined ? 'joined' : 'normal')
+function windowVector(pane: PanelFrame, l: Layer, p: Project, t: number, key: string) {
+  const { p: scene, t: time, shown } = panelScene(pane)
+  const { rect: r, background, clip } = pane.definition
+  const bg = background ? gradedBackground(scene, undefined) : undefined
+  const base = '<rect width="' + scene.width + '" height="' + scene.height + '"'
+  let art = bg ? base + ' fill="' + bg + '"/>' : ''
+  for (const [n, v] of scene.layers.entries()) {
+    if (!v.visible || !includedLayer(v, shown)) continue
+    const mode = v.blend === 'source-over' ? 'normal' : v.blend === 'lighter' ? 'plus-lighter' : v.blend
+    art += vectorLayer(
+      v,
+      scene,
+      time,
+      key + '-' + n,
+      'aria-label="' + esc(v.name) + '" style="mix-blend-mode:' + mode + '"',
+    )
+  }
+  function cut(name: string, bounds: string, inside: string) {
+    const id = key + '-' + name
+    return (
+      '<defs><clipPath id="' +
+      id +
+      '">' +
+      bounds +
+      '</clipPath></defs><g clip-path="url(#' +
+      id +
+      ')">' +
+      inside +
+      '</g>'
+    )
+  }
+  let result = '<g transform="matrix(' + pane.matrix.join(' ') + ')">' + cut('stage', base + '/>', art) + '</g>'
+  result = cut(
+    'frame',
+    '<rect x="' + r.x + '" y="' + r.y + '" width="' + r.w + '" height="' + r.h + '"/>',
+    result,
+  )
+  const paths = [clip, looks.get(l)?.crop]
+  paths.forEach((path, i) => {
+    if (path) result = cut('shape' + i, '<path d="' + esc(path) + '"/>', result)
+  })
+  return (
+    '<g style="isolation:isolate" transform="matrix(' +
+    transform(l, p, t).join(' ') +
+    ')" opacity="' +
+    clamp(value(l.opacity, t, p) / 100, 0, 1) +
+    '">' +
+    result +
+    '</g>'
+  )
+}
+export function vectorLayer(
+  l: Layer,
+  p: Project,
+  t: number,
+  i: number | string,
+  meta: string,
+  joined = false,
+): string {
+  const pane = panelFrames.get(l)
+  let content = pane
+    ? windowVector(pane, l, p, t, 'panel' + i)
+    : draw(l, p, t, 'g' + i, joined ? 'joined' : 'normal')
   const masks = looks.get(l)?.masks ?? []
   for (const [n, mask] of masks.entries()) {
     const matte = p.layers.find((a) => a.id === mask.id)!
     const id = 'mask-' + i + '-' + n
-    const source = draw(matte, p, t, id, mask.inverted ? 'black' : 'white')
+    const source = draw(matte, p, t, id, mask.inverted ? 'black' : 'white', mask.part)
     const bg = mask.inverted ? '<rect width="100%" height="100%" fill="white"/>' : ''
     content = `<defs><mask id="${id}" x="0" y="0" width="${p.width}" height="${p.height}" maskUnits="userSpaceOnUse" style="mask-type:luminance">${bg}${source}</mask></defs><g mask="url(#${id})">${content}</g>`
   }

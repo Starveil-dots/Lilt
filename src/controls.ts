@@ -36,9 +36,11 @@ export function switchClip(ref: string, time = 0) {
     revision: s.revision + (p === s.p ? 0 : 1),
   })
 }
-export function createClip(name: string, still = false) {
+export function createClip(name: string, still = false, time?: number) {
   const s = get()
-  const p = duplicateClip(s.p, name, s.time, still)
+  if (still && time !== undefined && (!Number.isFinite(time) || time < 0 || time >= s.p.frames))
+    throw Error('定格帧超出当前动作')
+  const p = duplicateClip(s.p, name, time ?? s.time, still)
   replace('新建动作', p, focusClip(p))
 }
 export async function importClip(text: string, name?: string, share = true) {

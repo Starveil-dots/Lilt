@@ -1,5 +1,6 @@
 import { activeCell, type Project, type Shape } from './model'
 import { value } from './motion'
+import { panelFrames, panelScene } from './production/panel-state'
 
 // A GPU Canvas2D may advertise float16 but still quantise each blend in
 // the driver. Keep mixing in the software rasteriser; the finished frame
@@ -91,6 +92,13 @@ export function needsFloat(p: Project, t: number, only?: string, draft?: Shape):
     const opacity = value(l.opacity, t, p)
     if (opacity <= 0) return false
     if (l.blend !== 'source-over' || opacity < 100) return true
+    if (l.live?.panel) {
+      const pane = panelFrames.get(l)
+      if (pane) {
+        const scene = panelScene(pane)
+        if (needsFloat(scene.p, scene.t)) return true
+      }
+    }
     if (l.morph && l.morph !== 'hold') return l.cells.some((c) => c.paths.some(translucent))
     return activeCell(l, t).paths.some(translucent)
   })

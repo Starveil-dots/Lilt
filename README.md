@@ -8,7 +8,7 @@
 
 ## 打开第一张画布
 
-从 [Releases](https://github.com/Starveil-dots/Lilt/releases) 的 **Assets** 下载 `Lilt-1.11.1-Windows-x64.zip`，完整解压后双击 **绘动.exe**。日常绘画无需安装开发工具。纯净版不附带工程或示例素材，第一次打开是透明画布。
+从 [Releases](https://github.com/Starveil-dots/Lilt/releases) 的 **Assets** 下载 `Lilt-1.12.0-Windows-x64.zip`，完整解压后双击 **绘动.exe**。日常绘画无需安装开发工具。纯净版不附带工程或示例素材，第一次打开是透明画布。
 
 1. **Ctrl + N** 新建工程；已有原画可用 **Ctrl + I** 导入。像素画在新建时选「像素」。
 2. 选择图层，在不同帧改变位置、旋转或控制点，把起始关键帧的缓动改为「线性」或「平滑」，按**空格**预览。
@@ -21,6 +21,15 @@
 | 圈出要返修的地方，标注单帧或一段动作 | 暂停后按 **N**，起止帧都包含在内 |
 | 给游戏交付多动作角色 | 导出精灵图集与 Godot 资源，或用 `AI/lilt-player.js` 加载自己的工程 |
 | 找快捷键或查看操作提示 | **F1 帮助** |
+
+## 1.12.0 · 审片与返修
+
+- **批注 → 两版对比**：同速播放、拖框同裁，叠加支撑线和关节轨迹。点画面追到分件与笔画，按住临时隐藏。也能遮画盲听、独听对白。
+- **F2 → 分窗**：把不同动作或镜头并排放进正片。每个窗口都有独立的机位和时间键，支持双面翻页。**混音与口型**可提取逐帧开度，切换录音时保留手工闭口。
+- **Ctrl + E → 预估重渲**：按镜头查看重绘范围和原因。导出有声视频可以同时保留编码前的 WAV。
+- **AI 协作**：批量取帧、等待繁忙的渲染器、检查接触和遮挡、限制本次返修区间。详见[制作指令](docs/制作指令.md)。
+
+旧工程可以直接打开。使用新功能前建议另存副本；交付网页时也请更新 `lilt-player.js`。
 
 ## 让 AI 在绘动里工作
 
@@ -55,6 +64,13 @@ npm start
 $env:LILT_EXE = Join-Path (Get-Content .\releases\last.txt -Raw -Encoding UTF8).Trim() '绘动.exe'
 node tests/cleanup-delivery.mjs
 node tests/cleanup-delivery.mjs --desktop
+node tests/render-routes.mjs
+node tests/review-tools.mjs
+node tests/panels.mjs
+node tests/motion-inputs.mjs
+node tests/preencode.mjs
 ```
+
+桌面交互回归可分别运行 `node tests/studio-review.mjs`、`node tests/studio-panels.mjs` 和 `node tests/studio-voice.mjs`。字形检查使用 Windows 的 Arial 和微软雅黑。
 
 测试使用隔离档案。渲染默认自动清理中间文件，保留少量返修缓存；长镜头被中断后，使用同一档案、相同参数重发命令即可继续。详见[缓存与续渲](docs/制作指令.md#渲染后留多少缓存)。

@@ -1,6 +1,7 @@
 const { request, start } = require('./client.cjs')
 const { readProjectFile } = require('../desktop/project-io.cjs')
 const { discard, sweepEmpty } = require('../desktop/render-temp.cjs')
+const { checkSidecars, publish } = require('../desktop/sidecar.cjs')
 const { createInterface } = require('node:readline')
 const fs = require('node:fs/promises'),
   base = require('node:fs'),
@@ -28,7 +29,7 @@ const tuple = (k, n) => {
     throw Error('--' + k + ' 需要 ' + n + ' 个逗号分隔的数字')
   return v
 }
-const views = 'action film shot raw sub'
+const views = 'action film shot raw sub language'
 const videoFlags =
   views +
   ' time frame origin embed audio-bitrate gzip gpu device jobs quality fresh fast silent compact all full-frames current width height fps depth aa pad columns page from to scale format versions source-frames'
@@ -49,23 +50,24 @@ const optionsByCommand = {
   actions: '',
   fonts: '',
   new: 'name width height frames fps pixel loop',
-  edit: 'name agent action',
+  edit: 'name agent action layer allow baseline tolerance film source',
   query: 'id action time frame layers shot from to text brief full limit',
   library:
     'id version expected instance name source kind tags layers no-children lock current separate in-place fit embed file action',
   open: '',
   merge: 'name independent action',
   save: 'gzip action embed',
-  frame: views + ' time frame region max layer combined stroke',
+  frame: views + ' time frame region max layer combined stroke wait part brush glyph preview',
+  hit: views + ' time frame x y layer limit wait',
   sheet: 'action time frame layer cell',
-  frames: views + ' times from to count sheet cols width layer region max',
-  compare: views + ' time frame times from to count sheet width exclude tolerance',
-  render: videoFlags,
-  mp4: videoFlags,
+  frames: views + ' times from to count sheet cols width layer region max wait part brush glyph preview',
+  compare: views + ' time frame times from to count sheet width exclude tolerance wait layer allow region',
+  render: videoFlags + ' plan wav',
+  mp4: videoFlags + ' plan wav',
   sequence: videoFlags,
   check:
     views +
-    ' flat strict files cuts join layers time frame from to montage points at corners page span size limit freeze degrees gap margin',
+    ' flat strict files cuts join layers time frame from to montage points at corners page span size limit freeze degrees gap margin contacts',
   apply: edits,
   draw: edits,
   cancel: '',
@@ -74,7 +76,7 @@ const optionsByCommand = {
   subtitle: 'action film lang font agent offset extend',
   srt: 'action film lang shot from to',
   image: 'action name rows cols columns index hold inset order pixel native fit',
-  audio: 'action name offset extend id time frame duration gain track film muted fade-in fade-out',
+  audio: 'action name offset extend id time frame duration gain track film muted fade-in fade-out replace',
   tile: 'action layer time frame tile name',
   marker: 'action time frame kind text',
   markers: 'action lang',
@@ -179,17 +181,20 @@ const usage = `绘动 Lilt · 本机 AI 画布
   node lilt.cjs draw - --agent 光效 [--stack 10]   另一路独立作画；frame --combined 预检合成
   node lilt.cjs state [--detail | --full --layers id --from 0 --to 8] | protocol | actions | check
   node lilt.cjs check --flat [--from 0 --to 60] [--montage 手和线头.png --page 1] [--freeze 8 --margin 36 --gap 2 --degrees 85]
-  node lilt.cjs query [overview|timing|camera|timeline|audio|rig|effects|poses|strips|links|protocol|history] [--id 指令名]
+  node lilt.cjs query [overview|timing|camera|timeline|audio|voices|panels|rig|effects|poses|strips|links|protocol|history] [--id 指令名]
   node lilt.cjs query protocol --id cord,perform [--brief | --full]  逐项短说明 | 完整展开；默认精简 JSON Schema
   node lilt.cjs query [drawings|anchors|performance|programs|modules|cords|letters|beats|subtitles|style|grades|checkIgnore] [--id ID] [--layers hand --time 12]
   node lilt.cjs query search --text 右手握拳 | query context --layers 头,眼 --from 12 --to 18 | query impact --id 资产或图层ID
   node lilt.cjs library list|refs|usage|publish|link|shot|open|lock|unlock|update|sync|detach [--id 资产ID] [--instance 引用ID] [--revision n]
   node lilt.cjs revert 提交编号 --revision 版本号   或 revert --agent 名字 --revision 版本号（撤回该成员全部提交）
   node lilt.cjs edit 制作指令.json --revision 版本号 [--action 动作] [--document 工程ID]  可从 - 读单条或数组
+  node lilt.cjs edit 改画.json --revision 版本号 --layer 层ID --allow 8,24 [--baseline 旧版.lilt --tolerance 0 --film] 窗外越界整批拒绝
+  node lilt.cjs edit 分窗.json --source 原画.lilt --revision 版本号  在 panel 中用 source.file:true 选择这份原稿
   node lilt.cjs frame | render --out 文件 [--film | --shot 镜头ID | --raw]  整片、单镜头或原画
   node lilt.cjs open 工程.lilt | save --out 新工程.lilt [--gzip] [--embed 另存带源资产和镜头的副本]
   node lilt.cjs library publish --kind character --name 角色名 [--layers 身体,服装] [--file 工程.lilt]
   node lilt.cjs render --film --out 全片.mp4 [--fresh --gpu auto|gpu|cpu --fast --jobs 1 --quality 22 --sub zh|en|none --depth 16]  默认复用未改的镜头
+  node lilt.cjs render --plan [--film --format mp4|mov --out 重渲.json]  只预估不出片，按镜头列出重绘区间和原因
   视频 --depth 16：浮点合成，16 位 RGBA 输入编码器；MP4 成片仍为 8 位。普通模式也会自动处理薄涂。
   node lilt.cjs render --film --versions --out 输出目录 [--format mp4|mov]  三版视频和两份 SRT
   node lilt.cjs fonts | beats timing.js --revision 版本号 [--film --offset 帧 --extend]
@@ -202,26 +207,30 @@ const usage = `绘动 Lilt · 本机 AI 画布
   node lilt.cjs notes [--frame 18 | --from 12 --to 24]  批注含首尾帧，按覆盖或相交查询
   node lilt.cjs resolve 批注ID --reply 已收进一格 | reopen 批注ID  resolve 后进入等你确认
   node lilt.cjs frame --out 画面.png [--time 16.5] [--layer id] [--max 2048] [--region 480,220,200,100]
+  node lilt.cjs hit --x 240 --y 120 [--time 18 --film]  从最上层追到分件与笔序
+  node lilt.cjs frame --layer id [--part 分件 | --brush 笔序 | --glyph 字序] [--preview only|hide|fade] --out 局部.png
   node lilt.cjs frames --out 取图目录 [--times 0,4,12,18]   默认按变化点批量取帧
   node lilt.cjs apply 画稿.json [--revision n]    一组操作可撤销，- 读取标准输入
   node lilt.cjs draw - [--name 画稿标题] [--revision n]   每行一个 JSON 操作，结束时整批提交
   node lilt.cjs cancel 绘制ID    取消未提交画稿，绘制ID 从 status 的 drawing.strokeId 获取
   node lilt.cjs abort [任务ID]   停止当前导出或检查，保留工程与已完成的分段
   node lilt.cjs check --flat --strict [--montage 局部.png --points 脚,膝 --at 5:150,300:脚 --corners --span 160 --size 320 --limit 36]
+  node lilt.cjs check --contacts 规则.json [--film --strict --montage 最险帧.png --out 报告.json]  检查接触、交叠、留白和读数遮挡
   node lilt.cjs check --flat --film [--files S01.lilt,S02.lilt --cuts 切点.png --join 1:球]
-  node lilt.cjs frames --sheet 抽帧.png [--times 0,8,16,23 | --from 0 --to 24 --count 4] [--cols 2 --width 1600 --region 60,0,320,340]
+  node lilt.cjs frames --sheet 抽帧.png [--times 0,8,16,23 | --from 0 --to 24 --count 4] [--cols 2 --width 1600 --region 60,0,320,340] [--language none|zh|en] [--wait 秒]
+  frame、frames、compare 可用 --wait 0..120，等待不切换工程版本；--language 与 --sub 等价。
   node lilt.cjs compare 旧.lilt current [--times 0,8,15 --sheet 差异.png --exclude x,y,w,h --tolerance 0 --out 报告.json] 可用 PNG
   node lilt.cjs cache [info|clear] [--limit 4096] [--after auto|clear|keep]  查看或清理渲染缓存，设置上限（MiB）和出片后策略
   node lilt.cjs image 图.png [--name 图层] [--cols 8 --rows 2 --hold 3 --order row --pixel --fit]
   node lilt.cjs tile --layer 眼 --frame 12 --tile 1 [--name 眼_闭]    图块编号从 0 开始
   node lilt.cjs sheet --layer 眼 --out 整表.png [--cell --frame 12]
   node lilt.cjs action 待机 | action --new 微笑 [--still] | expression 笑 --frame 11
-  node lilt.cjs audio 声音.wav --track dialogue|sfx|music [--id sound --frame 8 --gain 0.8 --fade-in 3 --fade-out 6 --film]
+  node lilt.cjs audio 声音.wav --track dialogue|sfx|music [--id sound --replace --frame 8 --gain 0.8 --fade-in 3 --fade-out 6 --film]
   node lilt.cjs audio 音乐.wav [--offset 5.5 --extend] | range --from 4 --to 22 | range --clear
   node lilt.cjs marker --frame 12 --kind lyric --text 歌词
   node lilt.cjs markers 时间表.json [--lang ja|zh|both] （也支持 LRC 和 SRT）
   node lilt.cjs sequence --out PNG序列 [--scale 3 --from 0 --to 96 --source-frames]
-  node lilt.cjs render --out 片段.mp4 [--scale 3 --fps 24 --audio-bitrate 320k | --silent]
+  node lilt.cjs render --out 片段.mp4 [--scale 3 --fps 24 --audio-bitrate 320k --wav | --silent]
   node lilt.cjs render --out 图.png [--time 8.25 --width 32768 --height 18432 --aa 2 --depth 16]
   node lilt.cjs render --out 精灵.zip [--compact --all --origin 306,326 --pad 2 --page 4096]
   node lilt.cjs render --out 作品.svg | 动画.html | 工程.lilt | 动图.gif | 透明.mov
@@ -302,6 +311,7 @@ async function stream(msg, out, save) {
     }
   }
   const d = await destination(out, opts ? kind : 'partial')
+  if (spec.wav) await checkSidecars(out)
   if (kind !== 'lilt') await sweepEmpty(path.dirname(d.tmp), out).catch(() => {})
   let handle, encoder
   try {
@@ -348,7 +358,14 @@ async function stream(msg, out, save) {
       await handle.close()
       handle = undefined
     }
-    await d.finish()
+    if (spec.wav) {
+      if (!res.audio?.data || !res.audio.wave) throw Error('当前绘动未返回编码前 WAV')
+      const files = await publish(path.resolve(out), { data: res.audio.data, meta: res.audio.wave }, () =>
+        d.finish(),
+      )
+      delete res.audio.data
+      res.audio.wave = { ...res.audio.wave, ...files }
+    } else await d.finish()
     if (res.receipt) {
       const { receipt } = res
       delete res.receipt
@@ -381,7 +398,7 @@ async function main() {
     layer = flag('layer'),
     action = flag('action')
   const msg = { cmd, revision: number('revision'), action, documentId: flag('document') }
-  if (['frame', 'frames', 'render', 'mp4', 'sequence', 'check', 'compare'].includes(cmd))
+  if (['frame', 'frames', 'hit', 'render', 'mp4', 'sequence', 'check', 'compare'].includes(cmd))
     Object.assign(msg, { film: has('film'), shot: flag('shot'), raw: has('raw') })
   if (['apply', 'draw', 'state', 'notes', 'query', 'check'].includes(cmd))
     msg.layers = flag('layers')
@@ -394,7 +411,36 @@ async function main() {
       time,
       brief: has('brief') ? true : has('full') ? false : undefined,
     })
-  msg.language = flag('sub')
+  if (has('sub') && has('language') && flag('sub') !== flag('language'))
+    throw Error('--language 和 --sub 取值不一致，请只指定一种字幕语言')
+  msg.language = flag('sub') ?? flag('language')
+  if (msg.language !== undefined && !['zh', 'en', 'none'].includes(msg.language))
+    throw Error('--language / --sub 请选择 none、zh 或 en')
+  if (['frame', 'frames', 'compare', 'hit'].includes(cmd)) {
+    msg.waitSeconds = number('wait')
+    if (msg.waitSeconds !== undefined && (msg.waitSeconds < 0 || msg.waitSeconds > 120))
+      throw Error('--wait 范围是 0 到 120 秒')
+  }
+  if (cmd === 'hit') {
+    const x = number('x'),
+      y = number('y')
+    if (x === undefined || y === undefined) throw Error('请指定画布坐标 --x 和 --y')
+    const data = await request({ ...msg, time, payload: { x, y, layer, limit: number('limit') } })
+    if (out) await saveBytes(out, JSON.stringify(data, null, 2))
+    console.log(JSON.stringify(data))
+    return
+  }
+  if (has('part') || has('brush') || has('glyph') || has('preview')) {
+    if (!layer) throw Error('笔画预览需要 --layer 图层')
+    msg.ink = {
+      layer,
+      stroke: number('brush'),
+      glyph: number('glyph'),
+      part: flag('part'),
+      mode: flag('preview') ?? 'only',
+    }
+  }
+  const solo = msg.ink && msg.ink.mode !== 'only' ? undefined : layer
   if (cmd === 'cache') {
     const afterRender = flag('after')
     if (afterRender !== undefined && !['auto', 'keep', 'clear'].includes(afterRender))
@@ -430,7 +476,15 @@ async function main() {
     const { png, ...report } = await request({
       ...msg,
       project: JSON.stringify(inputs),
-      payload: { ...frameOptions(), sheet: !!sheet, tolerance: number('tolerance'), exclude },
+      payload: {
+        ...frameOptions(),
+        layer,
+        allow: tuple('allow', 2),
+        region: tuple('region', 4),
+        sheet: !!sheet,
+        tolerance: number('tolerance'),
+        exclude,
+      },
     })
     if (sheet && png) {
       await saveBytes(sheet, Buffer.from(png, 'base64'))
@@ -444,7 +498,48 @@ async function main() {
           : report,
       ),
     )
-    if (report.changed) process.exitCode = 2
+    if (report.guard ? report.guard.outside.count : report.changed) process.exitCode = 2
+    return
+  }
+  if (cmd === 'check' && has('contacts')) {
+    if (
+      [
+        'flat',
+        'files',
+        'cuts',
+        'points',
+        'join',
+        'time',
+        'frame',
+        'from',
+        'to',
+        'layers',
+        'at',
+        'corners',
+        'gap',
+        'margin',
+        'freeze',
+        'degrees',
+        'page',
+        'size',
+        'limit',
+      ].some(has)
+    )
+      throw Error('接触检查的图层、范围与阈值请写在 --contacts 指定的规则内。')
+    const rules = JSON.parse((await fs.readFile(flag('contacts'), 'utf8')).replace(/^\uFEFF/, ''))
+    const image = flag('montage')
+    const { montage, ...result } = await request({
+      ...msg,
+      contacts: rules.rules ?? rules,
+      payload: { span: number('span'), montage: !!image },
+    })
+    if (montage && image) {
+      await saveBytes(image, Buffer.from(montage, 'base64'))
+      result.montage = path.resolve(image)
+    }
+    if (out) await saveBytes(out, JSON.stringify(result, null, 2))
+    console.log(JSON.stringify(result))
+    if (has('strict') && result.total > 0) process.exitCode = 2
     return
   }
   if (
@@ -624,6 +719,31 @@ async function main() {
       const data = JSON.parse(text.replace(/^\uFEFF/, ''))
       if (data?.commands && data?.operations) throw Error('请分开提交画稿和制作指令')
       msg.payload = data?.commands ?? data
+      if (has('source')) {
+        if (has('baseline') || has('allow') || data?.guard) throw Error('引入窗口原稿与返修范围保护请分开提交')
+        if (
+          ![msg.payload]
+            .flat()
+            .some((c) => c.op === 'panel' && (c.source?.file === true || c.back?.file === true))
+        )
+          throw Error('--source 需要 panel 指令的 source.file:true 或 back.file:true')
+        msg.project = (await readProjectFile(flag('source'))).text
+      }
+      if (['allow', 'layer', 'baseline', 'tolerance', 'film'].some(has)) {
+        const range = tuple('allow', 2)
+        if (!range || !layer) throw Error('返修保护需要 --layer 图层 --allow 起帧,结束帧')
+        const baseline = flag('baseline') ?? 'current'
+        const file = !['current', 'previous'].includes(baseline)
+        if (file) msg.project = JSON.stringify([await reviewInput(baseline, true)])
+        msg.guard = {
+          layer,
+          from: range[0],
+          to: range[1],
+          film: has('film'),
+          tolerance: number('tolerance'),
+          baseline: file ? 'file' : baseline,
+        }
+      } else if (data?.guard) msg.guard = data.guard
       msg.name = flag('name') ?? (typeof data.title === 'string' ? data.title : undefined)
       msg.agent = flag('agent')
     }
@@ -686,7 +806,7 @@ async function main() {
       const file = flag('sheet')
       const { png, ...layout } = await request({
         ...msg,
-        payload: { ...frameOptions(), layer, region: tuple('region', 4) },
+        payload: { ...frameOptions(), layer: solo, region: tuple('region', 4), ink: msg.ink },
       })
       await saveBytes(file, Buffer.from(png, 'base64'))
       if (!out) {
@@ -694,6 +814,7 @@ async function main() {
         return
       }
       msg.revision = layout.revision
+      msg.documentId = layout.documentId
       msg.times = layout.times
     }
     if (!out) throw Error('请指定 --out 取图目录或 --sheet 拼图.png')
@@ -701,6 +822,7 @@ async function main() {
     if (!has('sheet') && ['from', 'to', 'count'].some(has))
       throw Error('范围抽帧请指定 --sheet，或用 --times 列出帧号')
     const info = await request({ ...msg, cmd: 'media', noAudio: true })
+    msg.documentId ??= info.documentId
     const composed = !!(msg.film || msg.shot || info.composited)
     const scene =
       composed || has('times')
@@ -738,7 +860,7 @@ async function main() {
         cmd: 'frame',
         revision: scene.revision,
         action,
-        layer,
+        layer: solo,
         time: t,
         region,
         max,
@@ -750,12 +872,20 @@ async function main() {
       else await fs.writeFile(dst, bytes, { flag: 'wx' })
       results.push({ frame: t, file: name })
     }
-    console.log(JSON.stringify({ revision: scene.revision, directory: path.resolve(out), frames: results }))
+    console.log(
+      JSON.stringify({
+        documentId: msg.documentId,
+        revision: scene.revision,
+        directory: path.resolve(out),
+        frames: results,
+      }),
+    )
     return
   }
   if (['render', 'sequence', 'save', 'mp4'].includes(cmd)) {
-    if (!out) throw Error('请指定 --out 输出路径')
-    const ext = has('versions') ? (flag('format') ?? 'mp4') : path.extname(out).toLowerCase().slice(1)
+    if (!out && !has('plan')) throw Error('请指定 --out 输出路径')
+    const suffix = out ? path.extname(out).toLowerCase().slice(1) : ''
+    const ext = has('versions') || has('plan') ? (flag('format') ?? (suffix === 'mov' ? 'mov' : 'mp4')) : suffix
     const format = flag('format')
     const kind =
       cmd === 'sequence' || ['sequence', 'png-sequence'].includes(format)
@@ -770,6 +900,11 @@ async function main() {
     if (cmd === 'save' && kind !== 'lilt') throw Error('save 的目标必须为 .lilt')
     msg.cmd = 'render'
     msg.render = { kind, time, origin: tuple('origin', 2), embed: has('embed') }
+    if (has('wav')) {
+      if (!['mp4', 'mov'].includes(kind) || has('silent') || has('plan'))
+        throw Error('--wav 仅用于有声 MP4 / MOV 导出')
+      msg.render.wav = true
+    }
     const rate = flag('audio-bitrate')
     if (rate !== undefined) {
       const kbps = Number(rate.replace(/k$/i, ''))
@@ -790,7 +925,7 @@ async function main() {
       msg.render.fast = has('fast')
       msg.render.silent = has('silent')
     }
-    msg.render.language = flag('sub')
+    msg.render.language = msg.language
     if (has('compact') || has('all')) msg.render.compact = true
     if (has('full-frames')) msg.render.compact = false
     if (has('all')) msg.render.all = true
@@ -809,8 +944,17 @@ async function main() {
       'scale',
     ])
       if (has(name)) msg.render[name] = number(name)
+    if (has('plan')) {
+      if (has('versions') || !['mp4', 'mov'].includes(kind) || !['', 'mp4', 'mov', 'json'].includes(suffix))
+        throw Error('预估请指定单版 MP4 / MOV，可用 --out 报告.json')
+      msg.render.plan = true
+      const plan = await request(msg)
+      if (suffix === 'json') await saveBytes(out, JSON.stringify(plan, null, 2))
+      console.log(JSON.stringify(plan))
+      return
+    }
     if (has('versions')) {
-      if (cmd === 'save' || !['mp4', 'mov'].includes(kind) || has('sub'))
+      if (cmd === 'save' || !['mp4', 'mov'].includes(kind) || msg.language !== undefined)
         throw Error('多版输出请用 render --versions --out 新目录 [--format mp4|mov]')
       const info = await request({ cmd: 'status' })
       msg.revision ??= info.revision
@@ -840,7 +984,13 @@ async function main() {
   }
   if (cmd === 'frame' || cmd === 'sheet') {
     if (!out) throw Error('请指定 --out 文件.png')
-    Object.assign(msg, { time, layer, region: tuple('region', 4), max: number('max'), full: !has('cell') })
+    Object.assign(msg, {
+      time,
+      layer: solo,
+      region: tuple('region', 4),
+      max: number('max'),
+      full: !has('cell'),
+    })
   } else if (cmd === 'apply' || cmd === 'open' || cmd === 'merge') {
     if (!pos) throw Error('请指定文件')
     let text = ''
@@ -880,18 +1030,20 @@ async function main() {
     } else {
       msg.offset = number('offset')
       msg.extend = has('extend')
+      if (has('replace') && (!has('id') || !has('track'))) throw Error('换录请用 --track 和 --id 选择现有片段')
       if (has('track'))
         msg.mix = {
           id: flag('id'),
+          replace: has('replace'),
           lane: flag('track'),
           film: has('film'),
-          start: time ?? 0,
+          start: time ?? (has('replace') ? undefined : 0),
           offset: msg.offset,
           duration: number('duration'),
           gain: number('gain'),
           fadeIn: number('fade-in'),
           fadeOut: number('fade-out'),
-          muted: has('muted'),
+          muted: has('muted') ? true : has('replace') ? undefined : false,
           extend: msg.extend,
         }
     }
@@ -998,6 +1150,7 @@ async function main() {
     console.log(
       JSON.stringify({
         file: path.resolve(out),
+        documentId: res.documentId,
         revision: res.revision,
         time: res.time,
         width: res.width,
@@ -1013,6 +1166,6 @@ async function main() {
   } else console.log(data)
 }
 main().catch((e) => {
-  console.error(e.message)
+  console.error(e.details ? JSON.stringify({ ...e.details, error: e.message }) : e.message)
   process.exitCode = 1
 })

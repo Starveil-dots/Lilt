@@ -16,9 +16,10 @@ import { requireFrame } from './production/evaluate'
 import { readyFrame, viewOf, atSegment, timeline, shotFrame } from './production/cuts'
 import { actions, clipProject } from './clips'
 import { looks } from './production/look'
-import type { MovieStats } from './production/movie'
+import type { MovieStats, RenderPlan } from './production/movie'
 import type { RenderPrefs, VideoInfo } from './production/video'
 import { matte } from './production/matte'
+import { panelFrames, panelScene, includedLayer } from './production/panel-state'
 
 export interface Options {
   kind: OutputKind
@@ -50,6 +51,8 @@ export interface Options {
   video?: VideoInfo
   audioBitrate?: number
   audioReport?: { peak: number; gain: number; codec: string; bitrate?: string }
+  waveRequest?: { documentId: string; revision: number; version: string }
+  wave?: import('./production/pcm').WaveDelivery
   warnings?: {
     kind: 'transparent' | 'eviction' | 'cache' | 'empty' | 'size'
     frame: number
@@ -61,6 +64,7 @@ export interface Options {
   autoMatte?: boolean
   language?: 'none' | 'zh' | 'en'
   stats?: MovieStats
+  renderPlan?: RenderPlan
 }
 export type Notify = (t: number, detail: string, frame?: number, total?: number) => void
 export const outputNames: Record<OutputKind, string> = {
@@ -158,10 +162,29 @@ async function gif(p: Project, o: Options, write: Sink, report: Notify) {
   }
 }
 export function rasterLayer(l: Project['layers'][number], p: Project, t: number): boolean {
+  const pane = panelFrames.get(l)
+  if (pane) {
+    if (pane.curl || pane.turn || looks.get(l)?.inks?.length || looks.get(l)?.joint) return true
+    const child = panelScene(pane)
+    if (
+      child.p.pixel ||
+      child.p.layers.some(
+        (v) =>
+          v.visible &&
+          includedLayer(v, child.shown) &&
+          (looks.get(v)?.joint ||
+            finishes.get(v)?.groups.length ||
+            finishes.get(v)?.rims.length ||
+            finishes.get(v)?.cuts.length ||
+            rasterLayer(v, child.p, child.t)),
+      )
+    )
+      return true
+  }
   return !!(
     looks.get(l)?.masks?.some((mask) => {
       const source = p.layers.find((a) => a.id === mask.id)
-      return !source || !!looks.get(source)?.masks?.length || rasterLayer(source, p, t)
+      return !source || !!source.live?.panel || !!looks.get(source)?.masks?.length || rasterLayer(source, p, t)
     }) ||
     l.image ||
     fields(l, p, t).length ||

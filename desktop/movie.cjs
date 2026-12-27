@@ -57,7 +57,8 @@ async function nvenc() {
   return tested
 }
 const { randomUUID } = require('node:crypto')
-const { RenderCache, contentKey } = require('./render-cache.cjs')
+const { RenderCache } = require('./render-cache.cjs')
+const { ShotHistory } = require('./shot-plan.cjs')
 const { videoEncoder } = require('./video.cjs')
 const { ffmpeg } = require('./assist.cjs')
 const { atomic } = require('./files.cjs')
@@ -76,6 +77,8 @@ class Movie {
   constructor(profile, progress) {
     this.progress = progress
     this.cache = new RenderCache(profile)
+    this.history = new ShotHistory(this.cache)
+    this.runHistory = []
     this.root = this.cache.shots
     this.preferences = path.join(profile, 'video-options.json')
     this.segments = new Map()
@@ -95,31 +98,22 @@ class Movie {
       throw e
     }
   }
-  async start(o, identity) {
+  async start(o, identity, probe = false) {
     dimensions(o)
     await this.resetting
     await this.finishing
     if (this.file || this.child) throw Error('请先完成上一个镜头')
     if (typeof identity !== 'string') throw Error('缺少镜头缓存依据')
-    this.ticket = undefined
     await this.cache.ready()
-    // The key identifies the rendered *content*, not its current filename or
-    // timeline position. This is what keeps cached segments in sync after edits.
-    const id = contentKey(identity)
-    const name = id + '.' + o.kind
-    this.cache.use(name, true)
-    const pathOut = path.join(this.root, name)
-    const stat = await fs.stat(pathOut).catch(() => null)
-    if (stat && !o.fresh) {
-      const info = await fs
-        .readFile(pathOut + '.meta', 'utf8')
-        .then(JSON.parse, () => null)
-        .catch(() => null)
-      if (info && info.size === stat.size && info.frames === o.frames && info.fps === o.fps && stat.size > 0)
-        return { key: name, hit: true, transparent: info.transparent }
-    }
-    if (!this.reserved.has(name)) this.reserved.set(name, { ...o, pathOut, key: name })
-    return { key: name, hit: false }
+    const { row, result } = await this.history.inspect(o, identity)
+    if (probe || !row) return result
+    this.ticket = undefined
+    this.runHistory.push(row)
+    const { key } = result
+    this.cache.use(key, true)
+    if (!result.hit && !this.reserved.has(key))
+      this.reserved.set(key, { ...o, pathOut: path.join(this.root, key), key })
+    return result
   }
   async encode({ key }, data) {
     if (!(data instanceof Uint8Array)) throw Error('镜头帧无效')
@@ -150,7 +144,7 @@ class Movie {
       (n) => this.progress(key, n),
     )
   }
-  async seal({ key, transparent }) {
+  async seal({ key, transparent, proof }) {
     const j = this.segments.get(key)
     if (!j) throw Error('镜头没有输出')
     try {
@@ -160,7 +154,7 @@ class Movie {
       const { size } = await fs.stat(j.tmp)
       if (!size) throw Error('镜头为空')
       await fs.rename(j.tmp, j.pathOut)
-      const meta = JSON.stringify({ size, frames: j.frames, fps: j.fps, transparent })
+      const meta = JSON.stringify({ size, frames: j.frames, fps: j.fps, transparent, proof })
       await atomic(j.pathOut + '.meta', meta)
       this.cache.track(key, j.pathOut, size + Buffer.byteLength(meta), Date.now(), true)
       await this.cache.trim()
@@ -242,7 +236,12 @@ class Movie {
       const receipt = randomUUID()
       const variant = ['zh', 'en'].includes(o.language) ? o.language : 'none'
       const scope = ['film', 'shot', 'range'].includes(o.scope) ? o.scope : 'action'
-      this.ticket = { receipt, slot: [o.kind, variant, scope].join(':'), names: o.segments.map((s) => s.key) }
+      this.ticket = {
+        receipt,
+        slot: [o.kind, variant, scope].join(':'),
+        names: o.segments.map((s) => s.key),
+        history: this.runHistory,
+      }
       return { size, receipt }
     } finally {
       this.child = undefined
@@ -257,10 +256,16 @@ class Movie {
     if (!job || receipt !== job.receipt || this.file || this.cache.pinned.size) return { skipped: true }
     this.ticket = undefined
     try {
-      this.finishing = this.cache.complete(job.slot, job.names).catch((e) => {
-        this.cache.warning = '成片已写出，缓存未完全清理：' + e.message
-        return { warning: this.cache.warning }
-      })
+      this.finishing = this.cache
+        .complete(job.slot, job.names)
+        .then(async (result) => {
+          await this.history.commit(job.history)
+          return result
+        })
+        .catch((e) => {
+          this.cache.warning = '成片已写出，缓存未完全清理：' + e.message
+          return { warning: this.cache.warning }
+        })
       return await this.finishing
     } finally {
       this.finishing = undefined
@@ -271,7 +276,11 @@ class Movie {
       case 'cache':
         if (o?.action === 'delivered') return this.delivered(o.receipt)
         await this.finishing
-        return this.cache.manage(o)
+        {
+          const info = await this.cache.manage(o)
+          if (o?.action === 'clear' || !info.limitMB) await this.history.clear()
+          return info
+        }
       case 'vector-key':
       case 'vector-read':
       case 'vector-store':
@@ -287,6 +296,8 @@ class Movie {
         return this.helper(o, data)
       case 'start':
         return this.start(o, data)
+      case 'probe':
+        return this.start(o, data, true)
       case 'encode':
         return this.encode(o, data)
       case 'seal':
@@ -318,6 +329,7 @@ class Movie {
     return this.resetting
   }
   async reset() {
+    this.runHistory = []
     this.reserved.clear()
     for (const helper of this.helpers.values()) helper.close()
     this.helpers.clear()

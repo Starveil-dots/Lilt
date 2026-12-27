@@ -5,6 +5,10 @@ import { grids, bend, skin } from '../production/rigmesh'
 import { runProgram, retainedPaths, type Recipe } from './program'
 import { drawCord, wireCurves, wires } from './cord'
 import { polyline } from './string-motion'
+import { traceLayer } from './trace'
+import { flattenPath } from './letters'
+import { normalize } from '../art'
+import { z } from 'zod'
 
 export type Locator = { name: string; local: Point; world: Point; rigid: Point }
 export type PartFrame = {
@@ -13,10 +17,23 @@ export type PartFrame = {
   error?: string
   stats?: Record<string, unknown>
   curves?: Point[][]
+  guides?: Map<string, Point[][]>
+  axes?: Map<string, Matrix>
   matrix?: Matrix
 }
 export const paintResults = new WeakMap<Layer, Recipe>()
 export const partFrames = new WeakMap<Layer, PartFrame>()
+const matricesSpec = z.record(z.string(), z.array(z.number()).length(6))
+const guidesSpec = z.record(
+  z.string(),
+  z.union([
+    z.string().max(500000),
+    z
+      .array(z.tuple([z.number(), z.number()]))
+      .min(2)
+      .max(100000),
+  ]),
+)
 export const translate = (x: number, y: number): Matrix => [1, 0, 0, 1, x, y]
 const mix = (a: number, b: number, u: number) => a + (b - a) * u
 const zero: Vec = [0, 0]
@@ -165,6 +182,15 @@ export function attachArt(
       .filter(([name]) => !separate.get(l.id)?.has(name))
       .flatMap(([, items]) => items)
     l.cells = [{ t: 0, paths: shown.length ? [...paths, ...shown] : paths }]
+    const owner = l.live?.part?.owner
+    const painted = paintResults.get(owner ? source.get(owner)! : l)
+    traceLayer(l, {
+      visible: l.cells[0].paths,
+      emitted: painted?.all ?? l.cells[0].paths,
+      letters: painted?.stats?.letters,
+      parts: painted?.parts ?? pieces ?? (owner ? parts.get(owner) : undefined),
+      owner,
+    })
   }
   const physical = new Map<string, Matrix>()
   const driverIds = new Set<string>()
@@ -210,9 +236,13 @@ export function attachArt(
         const read = (table: Map<string, PartFrame>) => {
           const anchors: Record<string, Vec> = Object.create(null)
           let cords: Record<string, Vec[][]> | undefined
+          const axes: Record<string, Matrix> = Object.create(null)
           for (const [key, ref] of inputs) {
             const pos = anchorAt(table, ref)?.world
-            const curves = table.get(ref.layer)?.curves
+            const owner = table.get(ref.layer)
+            const axis = owner?.axes?.get(ref.point) ?? owner?.matrix
+            if (axis) axes[key] = axis
+            const curves = owner?.guides?.get(ref.point) ?? owner?.curves
             if (curves) {
               cords ??= Object.create(null) as Record<string, Vec[][]>
               cords[key] = curves.map((path) => path.map((q) => [q.x, q.y]))
@@ -222,7 +252,7 @@ export function attachArt(
               anchors[ref.layer + '.' + ref.point] = anchors[key]
             }
           }
-          return { anchors, cords }
+          return { anchors, cords, axes: inputs.length ? axes : undefined }
         }
         for (const [, ref] of inputs) apply(source.get(ref.layer)!)
         const past =
@@ -295,6 +325,40 @@ export function attachArt(
     world.set(l.id, m)
     physical.set(l.id, rigid)
     out.matrix = m
+    if (out.stats?.$axes) {
+      try {
+        const axes = matricesSpec.parse(out.stats.$axes)
+        const guides = guidesSpec.parse(out.stats.$guides ?? {})
+        const [sx, sy] = info?.program?.outputScale ?? [1, 1]
+        out.axes = new Map()
+        out.guides = new Map()
+        for (const [key, basis] of Object.entries(axes)) {
+          const project = (x: number, y: number) => {
+            const a = point(basis as Matrix, x, y),
+              b = warped([a.x * sx, a.y * sy])
+            return point(m, b.x, b.y)
+          }
+          const o = project(0, 0),
+            u = project(1, 0),
+            v = project(0, 1)
+          out.axes.set(key, [u.x - o.x, u.y - o.y, v.x - o.x, v.y - o.y, o.x, o.y])
+          const guide = guides[key]
+          if (!guide) continue
+          const parts =
+            typeof guide === 'string'
+              ? normalize(guide)
+                  .toString()
+                  .split(/(?=M)/)
+                  .filter(Boolean)
+                  .map((d) => flattenPath(d).map((p) => project(p.x, p.y)))
+              : [guide.map(([x, y]) => project(x, y))]
+          if (!parts.length || parts.some((a) => a.length < 2)) throw Error('曲线至少需要两个点：' + key)
+          out.guides.set(key, parts)
+        }
+      } catch (e) {
+        out.error = '无法读取 ' + l.name + ' 的动态曲线或变换：' + (e as Error).message
+      }
+    }
     for (const [name, pos] of Object.entries(named)) {
       const local = warped(pos)
       out.points.set(name, {

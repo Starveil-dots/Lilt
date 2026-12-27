@@ -7,6 +7,11 @@ import { editTiming, timingCommand } from './timing'
 import { editCut, timeline, cameraAt, cameraCommand, filmCommand, shotCommand } from './cuts'
 import { clipID } from './data'
 import { editSound, soundCommand, lipCommand } from './audio'
+import { voiceCommand, editVoice, voiceRows, stale } from './voice'
+import { panelCommand, editPanel } from './panel-edit'
+import { panelInfo } from '../ink/panel-data'
+import { prepareWindowArt } from '../images'
+import { mouthValues } from '../ink/live-inputs'
 import { angleCommand, turnCommand, editAngle } from './angles'
 import { tagsCommand, tagParts } from './find'
 import { externalKeys } from './external'
@@ -53,6 +58,8 @@ export const commands = [
   shotCommand,
   soundCommand,
   lipCommand,
+  voiceCommand,
+  panelCommand,
   angleCommand,
   turnCommand,
   boneCommand,
@@ -92,6 +99,8 @@ export const commandNames: Record<StudioCommand['op'], string> = {
   shot: '编排镜头',
   sound: '调整混音',
   lip: '对白口型',
+  voice: '逐帧开度',
+  panel: '矢量分窗',
   angle: '登记角色角度',
   turn: '角色转身',
   bone: '骨骼与正向运动',
@@ -123,7 +132,10 @@ export function commandHelp(op?: string, brief = false, full = false) {
     : commands
   const data = matches.map((s) => ({
     name: s.shape.op.value,
-    schema: z.toJSONSchema(s, { reused: full ? 'inline' : 'ref' }),
+    schema: z.toJSONSchema(
+      s.shape.op.value === 'panel' ? panelCommand.omit({ frozen: true, reverseFace: true }) : s,
+      { reused: full ? 'inline' : 'ref' },
+    ),
   }))
   return brief ? briefHelp(data.map((v) => ({ ...v, title: commandNames[v.name] }))) : data
 }
@@ -166,6 +178,10 @@ function run(p: Project, cmd: StudioCommand): unknown {
       return editTiming(p, cmd)
     case 'sound':
       return editSound(p, cmd)
+    case 'voice':
+      return editVoice(p, cmd)
+    case 'panel':
+      return editPanel(p, cmd)
     case 'lip':
       throw Error('对口型需要单独提交')
     case 'camera':
@@ -262,7 +278,11 @@ export async function executeAsync(p: Project, commands: unknown, action?: strin
   let tick = performance.now()
   for (;;) {
     const state = steps.next()
-    if (state.done) return state.value
+    if (state.done) {
+      await prepareWindowArt(state.value.p)
+      check?.()
+      return state.value
+    }
     if (performance.now() - tick >= 40) {
       await waitFrame()
       check?.()
@@ -308,9 +328,26 @@ export function queryProject(source: Project, req: Query = {}): unknown {
   if (topic === 'style') return { description: b?.flat?.style ?? '', colors: b?.flat?.colors ?? [] }
   if (inkTopics.includes(topic)) return readInk(p, topic, req)
   if (topic === 'protocol') return commandHelp(req.id, req.brief, req.full)
+  if (topic === 'voices')
+    return { time: req.time ?? 0, speakers: mouthValues(p, req.time ?? 0), tracks: voiceRows(p, !!req.full) }
+  if (topic === 'panels')
+    return p.layers.flatMap((l) => {
+      const v = l.live?.panel
+      if (!v) return []
+      return [{ layer: l.id, name: l.name, ...panelInfo(v) }]
+    })
   if (topic === 'audio')
     return {
-      mouths: b?.mouths?.filter((v) => v.clip === id).map(({ layer, forms }) => ({ layer, forms })),
+      mouths: b?.mouths
+        ?.filter((v) => v.clip === id)
+        .map(({ layer, forms, closed, source, recording }) => ({
+          layer,
+          forms,
+          closed,
+          source,
+          stale: stale(p, { source, recording }),
+        })),
+      voices: voiceRows(p, !!req.full),
       master: p.audio,
       clips: b?.audio ?? [],
       film: b?.music ?? 'shots',
@@ -403,6 +440,8 @@ export function queryProject(source: Project, req: Query = {}): unknown {
       'camera',
       'timeline',
       'audio',
+      'voices',
+      'panels',
       'effects',
       'rig',
       'strips',

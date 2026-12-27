@@ -80,7 +80,12 @@ export function setRange(p: Project, range?: [number, number]) {
   p.range = range
 }
 type Playback = { current: () => number; stop: () => void }
-export function soundtrack(p: Project, from: number, onError: (e: unknown) => void): Playback | undefined {
+export function soundtrack(
+  p: Project,
+  from: number,
+  onError: (e: unknown) => void,
+  rate = 1,
+): Playback | undefined {
   if (!p.audio || p.audio.muted) return
   const ctx = context(),
     audio = p.audio
@@ -109,6 +114,7 @@ export function soundtrack(p: Project, from: number, onError: (e: unknown) => vo
       if (begin >= buf.duration || (!cycle && audio.offset + from / p.fps >= buf.duration)) return
       node = ctx.createBufferSource()
       node.buffer = buffer
+      node.playbackRate.value = rate
       node.loop = cycle
       node.loopStart = offset + start / p.fps
       node.loopEnd = Math.min(buffer.duration, offset + end / p.fps)
@@ -122,7 +128,7 @@ export function soundtrack(p: Project, from: number, onError: (e: unknown) => vo
       }
     })
   return {
-    current: () => (started === undefined ? 0 : Math.max(0, ctx.currentTime - started)),
+    current: () => (started === undefined ? 0 : Math.max(0, ctx.currentTime - started) * rate),
     stop: () => {
       stopped = true
       if (node) {

@@ -111,8 +111,25 @@ export async function importMotion(
           relative: e.relative ? local(e.relative) : undefined,
           source: e.source ? local(e.source) : undefined,
         })
+    const audioIds = new Map<string, string>()
     for (const s of a.audio ?? [])
-      if (s.clip === id) (b.audio ??= []).push({ ...s, id: uid(), clip, sound: sound(s.sound) })
+      if (s.clip === id) {
+        const next = uid()
+        audioIds.set(s.id, next)
+        ;(b.audio ??= []).push({ ...s, id: next, clip, sound: sound(s.sound) })
+      }
+    for (const v of a.voices ?? [])
+      if (v.clip === id)
+        (b.voices ??= []).push({
+          ...v,
+          id: uid(),
+          clip,
+          source: v.source && audioIds.get(v.source),
+          recording: v.recording && {
+            ...v.recording,
+            sound: sounds.get(v.recording.sound) ?? v.recording.sound,
+          },
+        })
     for (const v of a.angles ?? [])
       if (v.clip === id)
         (b.angles ??= []).push({
@@ -136,6 +153,11 @@ export async function importMotion(
         const cells = id === old ? tiles.get(v.layer) : undefined
         ;(b.mouths ??= []).push({
           ...v,
+          source: v.source && audioIds.get(v.source),
+          recording: v.recording && {
+            ...v.recording,
+            sound: sounds.get(v.recording.sound) ?? v.recording.sound,
+          },
           clip,
           layer: local(v.layer),
           forms: v.forms.map((n) => (typeof n === 'number' && cells ? (cells[n] ?? n) : n)) as typeof v.forms,
