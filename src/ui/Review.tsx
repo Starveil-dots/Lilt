@@ -16,13 +16,44 @@ import {
 import { type Project, type Note, fmt, near } from '../core/model'
 import { noteLabel, covers } from '../core/note-time'
 import { current, actions, clipProject } from '../core/clips'
+import { readyFrame } from '../core/production/cuts'
 import { prettyRect, still } from '../core/review'
-import { render } from '../core/render'
+import { displayFrame as render } from '../core/render'
 import { useStudio, get, update, modal, problem, edit, notify } from '../studio'
 import { addNote, markNote, visitNote } from '../controls'
 import { setAI } from '../assistant'
 import { Dialog, Btn, Select, Slider } from './parts'
 
+function useStill(p: Project, time: number, rect: Note['rect'], fixed?: string) {
+  const requires = !fixed && p.layers.some((l) => l.live?.media)
+  const now = useMemo(
+    () => fixed ?? (!requires ? still(p, time, rect) : undefined),
+    [p, time, rect, fixed, requires],
+  )
+  const [frame, setFrame] = useState<{ p: Project; time: number; image?: string; error?: string }>()
+  useEffect(() => {
+    if (!requires) return
+    let active = true
+    void readyFrame(p, time)
+      .then(() => {
+        if (active) setFrame({ p, time, image: still(p, time, rect) })
+      })
+      .catch((e) => {
+        if (active) setFrame({ p, time, error: (e as Error).message })
+      })
+    return () => {
+      active = false
+    }
+  }, [p, time, rect, requires])
+  if (now) return { image: now }
+  return frame?.p === p && frame.time === time ? frame : { image: undefined, error: undefined }
+}
+async function loadNoteFrame(p: Project, time: number) {
+  const before = get()
+  await readyFrame(p, time)
+  if (get().p !== before.p || get().documentId !== before.documentId)
+    throw Error('工程已经改变，请重新打开批注')
+}
 export function Reviews() {
   const p = useStudio((s) => s.p),
     linked = useStudio((s) => s.linked),
@@ -91,8 +122,10 @@ export function Reviews() {
                 {n.status === 'open' ? (
                   <Btn
                     className="accentGhost"
-                    onClick={() => {
+                    onClick={async () => {
                       try {
+                        const s = clipProject(get().p, n.clip)
+                        if (s.layers.some((l) => l.live?.media)) await loadNoteFrame(s, n.time)
                         markNote(n.id, true)
                       } catch (e) {
                         problem(e)
@@ -136,10 +169,7 @@ export function NoteDialog({ original, cancel = () => modal() }: NotePart) {
   const startRef = useRef<HTMLInputElement>(null),
     endRef = useRef<HTMLInputElement>(null)
   const key = useId()
-  const crop = useMemo(
-    () => (original && capture === original.time ? original.before : still(p, capture, r)),
-    [p, original, capture, r],
-  )
+  const crop = useStill(p, capture, r, original && capture === original.time ? original.before : undefined)
   const from = Number(start),
     to = Number(end)
   const valid = (s: string) => s.trim() !== '' && Number(s) >= 0 && Number(s) < p.frames
@@ -165,7 +195,7 @@ export function NoteDialog({ original, cancel = () => modal() }: NotePart) {
     if (focus) (bad === 'start' ? startRef : endRef).current?.focus()
     return false
   }
-  const submit = (e: FormEvent) => {
+  const submit = async (e: FormEvent) => {
     e.preventDefault()
     if (!validate(true)) return
     if (!text.trim()) {
@@ -174,6 +204,7 @@ export function NoteDialog({ original, cancel = () => modal() }: NotePart) {
       return
     }
     try {
+      if (p.layers.some((l) => l.live?.media) && reference !== original?.time) await loadNoteFrame(p, reference)
       addNote(text, r, layer, reference, from, to, original)
       notify((original ? '已更新批注' : '已添加批注') + (linked ? ' · 本机 AI 现在可读' : ''))
     } catch (e) {
@@ -204,7 +235,11 @@ export function NoteDialog({ original, cancel = () => modal() }: NotePart) {
             <small>{prettyRect(r)}</small>
           </div>
           <div className="crop checker">
-            <img src={crop} className={p.pixel ? 'hardPixels' : ''} alt="批注区域的原始画面" />
+            {crop.image ? (
+              <img src={crop.image} className={p.pixel ? 'hardPixels' : ''} alt="批注区域的原始画面" />
+            ) : (
+              <span role="status">{crop.error ?? '正在读取素材…'}</span>
+            )}
           </div>
           <fieldset className="noteSpan">
             <legend>批注范围</legend>
@@ -373,7 +408,7 @@ function ReviewNote({ p, n }: { p: Project; n: Note }) {
   const [playing, play] = useState(false)
   const scene = useMemo(() => clipProject(p, n.clip), [p, n.clip])
   const done = n.status === 'done'
-  const comparison = useMemo(() => (done && n.after ? n.after : still(scene, n.time, n.rect)), [scene, n, done])
+  const comparison = useStill(scene, n.time, n.rect, done ? n.after : undefined)
   const start = n.from ?? n.time,
     end = n.to ?? n.time
   const position = useRef(at)
@@ -403,8 +438,9 @@ function ReviewNote({ p, n }: { p: Project; n: Note }) {
     seek(t)
   }
   if (editing) return <NoteDialog original={n} cancel={() => setEditing(false)} />
-  const run = () => {
+  const run = async () => {
     try {
+      if (!done && scene.layers.some((l) => l.live?.media)) await loadNoteFrame(scene, n.time)
       markNote(n.id, !done, reply)
       notify(done ? '已重新打开' : '已保留改前和改后截图')
       modal()
@@ -467,10 +503,12 @@ function ReviewNote({ p, n }: { p: Project; n: Note }) {
         )}
         {playing || !near(at, n.time) ? (
           <NoteMotion scene={scene} n={n} t={at} />
+        ) : !comparison.image ? (
+          <span role="status">{comparison.error ?? '正在读取素材…'}</span>
         ) : (
           <ImagePair
             before={n.before}
-            after={comparison}
+            after={comparison.image}
             oldLabel="批注时"
             newLabel={done ? '已改' : '当前画面'}
             pixel={!!p.pixel}

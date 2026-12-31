@@ -188,6 +188,7 @@ function Angles() {
 
 export function LibraryPage() {
   const { p, active } = useDesk()
+  const [embed, allowEmbedding] = useState(false)
   const [parts, setParts] = useState([active]),
     [partial, toggle] = useState(false),
     [children, descendants] = useState(true)
@@ -247,6 +248,7 @@ export function LibraryPage() {
         children,
         id: update ? row?.id : undefined,
         expected: update ? versions.at(-1)?.version : 0,
+        embed,
         tags:
           update && !tags.trim()
             ? row?.tags
@@ -382,6 +384,10 @@ export function LibraryPage() {
               </Btn>
             </Section>
             <Section title="发布到资产库">
+              <label className="check">
+                <input type="checkbox" checked={embed} onChange={(e) => allowEmbedding(e.target.checked)} />
+                含外链素材时内嵌全部源帧
+              </label>
               <input value={name} aria-label="资产名称" onChange={(e) => title(e.target.value)} />
               <Select value={kind} label="资产类型" options={options} onChange={type} />
               <input

@@ -113,7 +113,7 @@ export function mismatch(l: Layer, p: Project) {
     )
   })
 }
-export function localPaths(l: Layer, p: Project, t: number, cel = activeCell(l, t)) {
+export function localPaths(l: Layer, p: Project, t: number, cel = activeCell(l, t)): Shape[] {
   if (!l.morph || l.morph === 'hold' || l.cells.length < 2 || near(t, cel.t)) return cel.paths
   const span = next(l, p, cel)
   if (!span || span.end <= cel.t) return cel.paths

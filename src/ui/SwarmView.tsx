@@ -16,7 +16,7 @@ import { actions, clipProject, current } from '../core/clips'
 import { drawingEnd } from '../core/drawing'
 import { type Work, working, combined } from '../core/swarm'
 import { type Project, clamp, fmt } from '../core/model'
-import { render } from '../core/render'
+import { displayFrame as render } from '../core/render'
 import { get, notify, problem, useStudio, watchDrawing } from '../studio'
 import { Btn, Select, Slider } from './parts'
 

@@ -18,6 +18,9 @@ import {
   silentRanges,
 } from './data'
 import { produce } from 'immer'
+import { gainInput, changeGain, volumeSampler } from './gain'
+import { soundClipSpec } from './data'
+import { filmScored } from '../ink/score'
 
 export const lanes = { dialogue: '对白', sfx: '音效', music: '音乐' }
 const spec = {
@@ -37,6 +40,8 @@ const spec = {
 export const soundCommand = z.strictObject({
   op: z.literal('sound'),
   ...spec,
+  ...gainInput,
+  gainKeys: soundClipSpec.shape.gainKeys,
   duplicate: z.boolean().optional(),
   replace: z.boolean().optional(),
   remove: z.boolean().optional(),
@@ -66,6 +71,8 @@ export function editSound(p: Project, c: SoundEdit, src?: Sound) {
     throw Error('换录请用当前音轨的已有 ID')
   if (!src && !prev) throw Error('声音片段不存在')
   if (c.remove && prev) {
+    if (c.frame !== undefined || c.removeKey || c.clearKeys || c.gainKeys)
+      throw Error('移除声音片段不同时调整音量键')
     list.splice(list.indexOf(prev), 1)
     pruneAssets(p)
     return
@@ -90,6 +97,7 @@ export function editSound(p: Project, c: SoundEdit, src?: Sound) {
     fadeOut: c.fadeOut ?? prev?.fadeOut ?? 0,
     muted: c.muted ?? prev?.muted ?? false,
   }
+  changeGain(p, item, c, prev)
   if (prev && !c.duplicate) list[list.indexOf(prev)] = item
   else list.push(item)
   if (c.extend && item.clip === clipID(p))
@@ -185,12 +193,15 @@ async function mix(p: Project, dialogue: boolean): Promise<Project> {
     gain = 1,
     fadeIn = 0,
     fadeOut = 0,
+    controls?: SoundClip,
+    clock = 0,
   ) {
     const a = buf.getChannelData(0),
       b = buf.numberOfChannels > 1 ? buf.getChannelData(1) : a
     const left = Math.max(seg.from, start),
       right = Math.min(seg.to, start + duration)
-    if (left >= right || !gain) return
+    const envelope = controls?.gainKeys?.length ? volumeSampler(controls.gainKeys) : undefined
+    if (left >= right || (!gain && !envelope)) return
     audible = true
     const first = Math.max(
       0,
@@ -210,7 +221,8 @@ async function mix(p: Project, dialogue: boolean): Promise<Project> {
         f = q - j
       if (j < 0 || j >= a.length) continue
       const env =
-        gain * Math.max(0, Math.min(1, fadeIn ? d / fadeIn : 1, fadeOut ? (duration - d) / fadeOut : 1))
+        (envelope ? envelope((start + d) * clock) : gain) *
+        Math.max(0, Math.min(1, fadeIn ? d / fadeIn : 1, fadeOut ? (duration - d) / fadeOut : 1))
       samples[2 * i] += (a[j] * (1 - f) + (a[j + 1] ?? a[j]) * f) * env
       samples[2 * i + 1] += (b[j] * (1 - f) + (b[j + 1] ?? b[j]) * f) * env
     }
@@ -237,6 +249,8 @@ async function mix(p: Project, dialogue: boolean): Promise<Project> {
         a.gain,
         a.fadeIn / fps,
         a.fadeOut / fps,
+        a,
+        fps,
       )
     }
   }
@@ -262,7 +276,9 @@ async function mix(p: Project, dialogue: boolean): Promise<Project> {
         : clipProject(root, shot.clip)
       try {
         await addScene(
-          scene,
+          scene.production?.audio?.some((a) => a.gainKeys?.some((k) => k.when))
+            ? filmScored(root, scene, shot, row.start / p.fps)
+            : scene,
           {
             from: shot.from / scene.fps,
             to: shot.to / scene.fps,

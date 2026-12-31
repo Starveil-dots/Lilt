@@ -5,7 +5,7 @@ import { voiceRows } from '../../core/production/voice'
 import { mouthValues } from '../../core/ink/live-inputs'
 import { dispatchAsync, importSound } from '../../production'
 import { get, notify, problem } from '../../studio'
-import { wavFile } from '../../core/audio'
+import { wavFile, soundAccept } from '../../core/audio'
 import { Section } from './Workspace'
 import { Btn } from '../parts'
 
@@ -99,7 +99,8 @@ export function VoiceTrack({ p, source, time }: { p: Project; source: SoundClip;
         <input
           type="file"
           ref={file}
-          accept=".wav"
+          accept={soundAccept}
+          aria-label="选择替换录音"
           hidden
           onChange={(e) => {
             const f = e.target.files?.[0]

@@ -1,3 +1,11 @@
+.stampThumb {
+  object-fit: contain;
+  border-radius: 5px;
+}
+.mediaPath {
+  overflow-wrap: anywhere;
+  user-select: text;
+}
 .windowAreas,
 .windowKeys,
 .windowKeys > div {

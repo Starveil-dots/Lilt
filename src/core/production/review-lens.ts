@@ -7,7 +7,8 @@ import { deviceBox } from '../art'
 import { localPaths } from '../morph'
 import { partFrames } from '../ink/stage'
 import { strokeInfo, type InkFilter } from '../ink/trace'
-import { render, snapshot } from '../render'
+import { renderView as render, snapshot } from '../render'
+import { layerFilters, shutterSamples } from './frame-fx'
 import { requireFrame } from './evaluate'
 import { looks } from './look'
 import { atSegment, readyFrame, shotFrame } from './cuts'
@@ -35,7 +36,8 @@ export type Hit = {
   order?: number
   within?: number
   owner?: string
-  kind: 'program' | 'path' | 'image' | 'composite'
+  kind: 'program' | 'path' | 'image' | 'composite' | 'sprite'
+  sprite?: { name: string; tile: number }
   lastEdit?: { agent: string; revision: number; id: string }
 }
 export function scopedImage(
@@ -123,7 +125,13 @@ export async function hitStack(
         if (cancelled()) throw Error('取样已取消')
         last = performance.now()
       }
-      if (!l.pins.length && !looks.get(l)?.lineScale && !looks.get(l)?.blur) {
+      if (
+        !l.pins.length &&
+        !looks.get(l)?.lineScale &&
+        !looks.get(l)?.blur &&
+        !layerFilters.has(l) &&
+        !shutterSamples.has(l)
+      ) {
         const b = deviceBox(paths[i], m)
         if (b && (b.x > px + 1 || b.right < px || b.y > py + 1 || b.bottom < py)) continue
       }
@@ -139,11 +147,12 @@ export async function hitStack(
         part,
         owner,
         opacity: alpha,
-        kind: l.live?.program ? 'program' : 'path',
+        kind: paths[i].sprite ? 'sprite' : l.live?.program ? 'program' : 'path',
+        sprite: paths[i].sprite && { name: paths[i].sprite!.name, tile: paths[i].sprite!.tile },
       })
       if (hits.length >= limit) break
     }
-    if (hits.length === initial) hits.push({ ...base, kind: l.image ? 'image' : 'composite' })
+    if (hits.length === initial) hits.push({ ...base, kind: l.image || l.live?.media ? 'image' : 'composite' })
     if (hits.length >= limit) break
   }
   return { x: px, y: py, frame, shot, hits, truncated: hits.length >= limit }

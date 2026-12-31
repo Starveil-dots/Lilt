@@ -18,12 +18,26 @@ import { book, clipID, type Effect, type Seam, type Rig, upsert } from './data'
 import { uid } from '../model'
 import { byBone } from './rig'
 import { cropAt } from '../ink/crop'
+import { extent, frameFilters, layerFilters } from './frame-fx'
+import {
+  fxChannel,
+  fxInput,
+  fxFields,
+  fxKeys,
+  isScreen,
+  fxDefaults,
+  screenTypes,
+  verifyFx,
+} from './effect-data'
 
 export const effectCommand = z.strictObject({
   op: z.literal('effect'),
   id: idSpec.optional(),
-  type: z.enum(['mask', 'solid', 'order', 'line', 'blur']).optional(),
-  radius: z.number().nonnegative().optional(),
+  type: z.enum(['mask', 'solid', 'order', 'line', 'blur', ...screenTypes]).optional(),
+  ...fxInput,
+  target: z.enum(['frame', 'layers']).optional(),
+  center: z.tuple([z.number(), z.number()]).optional(),
+  channel: fxChannel.optional(),
   frame: moment.optional(),
   ease: easing.optional(),
   removeKey: z.boolean().optional(),
@@ -56,7 +70,9 @@ export function editEffect(p: Project, o: z.infer<typeof effectCommand>) {
   if (old && old.clip !== key) throw Error('效果不属于此动作')
   const type = o.type ?? old?.type
   if (!type) throw Error('请选择效果类型')
-  const layers = new Set(o.layers?.map((v) => layerBy(p, v).id) ?? old?.layers)
+  const target = o.target ?? (o.layers ? 'layers' : old?.target)
+  if (target === 'frame' && (o.layers?.length || o.children)) throw Error('整幅效果不同时指定图层')
+  const layers = new Set(target === 'frame' ? [] : (o.layers?.map((v) => layerBy(p, v).id) ?? old?.layers))
   if (o.children)
     for (const l of p.layers) {
       let id = l.parent
@@ -68,21 +84,69 @@ export function editEffect(p: Project, o: z.infer<typeof effectCommand>) {
         id = p.layers.find((x) => x.id === id)?.parent
       }
     }
-  if (!layers.size) throw Error('请选择应用图层')
+  if (!layers.size && target !== 'frame') throw Error('请选择应用图层')
   if (p.layers.some((l) => layers.has(l.id) && l.locked)) throw Error('效果目标中有锁定层')
   const from = frameNumber(p, o.from ?? old?.from ?? 0),
     to = frameNumber(p, o.to ?? old?.to ?? p.frames)
   if (from < 0 || to <= from || to > p.frames) throw Error('效果帧区间超出动作长度')
   const e: Effect = {
-    ...old,
+    ...(old?.type === type ? old : undefined),
     ...spanCues(o, old),
     id: o.id ?? uid(),
     type,
+    target: target === 'frame' ? 'frame' : undefined,
     clip: key,
     layers: [...layers],
     from,
     to,
   }
+  if (isScreen(type)) {
+    const opts = { ...o }
+    if (o.center) {
+      if (o.centerX !== undefined || o.centerY !== undefined)
+        throw Error('请用 center 或 centerX / centerY，不能同时指定')
+      ;[opts.centerX, opts.centerY] = o.center
+    }
+    if (
+      o.amount !== undefined ||
+      o.source !== undefined ||
+      o.sourcePart !== undefined ||
+      o.line !== undefined ||
+      o.color !== undefined ||
+      o.relative !== undefined ||
+      o.inverted !== undefined ||
+      o.follow !== undefined ||
+      o.front !== undefined ||
+      o.maskOnly !== undefined
+    )
+      throw Error(type + ' 不接受遮罩、着色或层序参数')
+    const allowed = fxFields[type]
+    const fields = fxKeys.filter((k) => opts[k] !== undefined)
+    for (const k of fields) if (!allowed.includes(k)) throw Error(type + ' 不支持 ' + k)
+    if (o.channel && !o.removeKey) throw Error('channel 只用于移除单个参数键')
+    if (o.channel && !allowed.includes(o.channel)) throw Error(type + ' 不支持 ' + o.channel)
+    if (o.removeKey && fields.length) throw Error('删除关键帧时不能同时写入数值')
+    const defaults = fxDefaults(p, type)
+    const at = o.frame !== undefined ? stamp(p, o.frame, false, true) : undefined
+    if (!at && (o.removeKey || o.ease)) throw Error('请指定参数关键帧 frame')
+    if (at && !fields.length && !o.removeKey) throw Error('请指定要打键的效果参数')
+    const params = (e.parameters ??= {})
+    for (const k of o.removeKey ? (o.channel ? [o.channel] : allowed) : fields) {
+      const tr = (params[k] ??= track(defaults[k]))
+      if (at) {
+        if (o.removeKey) tr.keys = tr.keys.filter((q) => !near(q.t, at.t))
+        else saveKnot(tr, at, opts[k]!, o.ease ?? (k === 'seed' ? 'hold' : 'linear'))
+      } else {
+        if (tr.keys.length) throw Error(k + ' 已有关键帧，请指定 frame 或先删除参数键')
+        tr.base = opts[k]!
+      }
+    }
+    verifyFx(e.type, e.target, e.layers, e.parameters)
+    upsert(list, e)
+    return e.id
+  }
+  if (target === 'frame' || o.center || o.channel || fxKeys.some((k) => k !== 'radius' && o[k] !== undefined))
+    throw Error('该效果不支持整幅目标或此参数')
   if (type === 'mask') {
     e.source = layerBy(p, o.source ?? old?.source ?? '').id
     e.sourcePart = o.sourcePart === null ? undefined : (o.sourcePart ?? old?.sourcePart)
@@ -165,9 +229,16 @@ export const looks = new WeakMap<Layer, Look>()
 // Gaussian is evaluated. The radius is in stage pixels, not device pixels.
 export function blurBleed(p: Project, width: number, height: number) {
   let max = 0
-  for (const l of p.layers) if (l.visible) max = Math.max(max, looks.get(l)?.blur ?? 0)
-  if (!max) return 0
-  return Math.ceil(4 * max * Math.sqrt((width * height) / (p.width * p.height))) + 3
+  const sx = width / p.width,
+    sy = height / p.height
+  for (const l of p.layers)
+    if (l.visible)
+      max = Math.max(
+        max,
+        4 * (looks.get(l)?.blur ?? 0) * Math.sqrt(sx * sy) + extent(layerFilters.get(l), sx, sy),
+      )
+  const sum = max + extent(frameFilters.get(p), sx, sy)
+  return sum ? Math.ceil(sum) + 3 : 0
 }
 function style(l: Layer) {
   if (!looks.has(l)) looks.set(l, {})

@@ -6,6 +6,43 @@ export type TrailTable = {
   to: number
   points: Map<string, Map<number, Point>>
 }
+type AnchorRow = { frame: number; layers: { id: string; anchors: Record<string, { screen: Point }> }[] }
+export function writeTrails(rows: AnchorRow[]) {
+  const owners = new Map<string, Set<string>>()
+  const series = new Map<string, { id: string; name: string }>()
+  const key = (layer: string, point: string) => JSON.stringify([layer, point])
+  for (const row of rows)
+    for (const item of row.layers)
+      for (const name of Object.keys(item.anchors)) {
+        if (!owners.has(name)) owners.set(name, new Set())
+        owners.get(name)!.add(item.id)
+        series.set(key(item.id, name), { name, id: item.id })
+      }
+  if (!series.size) throw Error('区间内没有接点，未生成轨迹表')
+  const labels = new Set<string>()
+  const head = ['F']
+  for (const { name, id } of series.values()) {
+    const src = owners.get(name)!.size > 1 ? id + '.' + name : name
+    const label = src
+      .trim()
+      .replace(/[\t\r\n]/g, ' ')
+      .replace(/^[=+@-]/, "'$&")
+    if (!label || labels.has(label)) throw Error('接点名称重复或无效，请分层导出')
+    labels.add(label)
+    head.push(label + 'X', label + 'Y')
+  }
+  const lines = [head.join('\t')]
+  for (const row of rows) {
+    const map = new Map(row.layers.map((l) => [l.id, l.anchors]))
+    const fields = [String(row.frame)]
+    for (const { name, id } of series.values()) {
+      const q = map.get(id)?.[name]?.screen
+      fields.push(q ? String(q.x) : '', q ? String(q.y) : '')
+    }
+    lines.push(fields.join('\t'))
+  }
+  return lines.join('\n') + '\n'
+}
 const clean = (s: string) =>
   s
     .trim()
@@ -14,7 +51,7 @@ const clean = (s: string) =>
 export function readTrails(text: string): TrailTable {
   const lines = text
     .replace(/^\uFEFF/, '')
-    .trimEnd()
+    .replace(/[\r\n]+$/, '')
     .split(/\r?\n/)
   const sep = lines[0]?.includes('\t') ? '\t' : ','
   const head = lines[0].split(sep).map(clean)

@@ -20,6 +20,8 @@ import {
 } from './core/production/references'
 import { prepare, dropImages } from './core/images'
 import { validateProduction } from './core/production/edit'
+import { materialSources, embedMaterials, needMedia } from './core/production/media-state'
+import { forStorage } from './core/file-version'
 import { snapshot } from './core/render'
 import { localClips } from './core/production/relations'
 import { soundAvailable } from './core/production/audio'
@@ -122,6 +124,11 @@ async function publish(source: Project, o: Options, external = false) {
     if (source.production?.cameras[clipID(q)] && q.production)
       q.production.cameras[clipID(q)] = source.production.cameras[clipID(q)]
   }
+  if (materialSources(q).some((s) => s.file)) {
+    if (!o.embed) throw Error('素材片段发布为固定资产前请加 --embed 内嵌，或提前另存内嵌工程')
+    q = await embedMaterials(q)
+  }
+  await needMedia(q, 0)
   const data: Project = {
     ...q,
     notes: undefined,
@@ -151,8 +158,14 @@ async function publish(source: Project, o: Options, external = false) {
     const prefix = uid() + '-'
     const map = <T>(a: Record<string, T>) =>
       Object.fromEntries(Object.entries(a).map(([k, v]) => [prefix + k, v]))
+    const { mapSheets } = await import('./core/ink/sprite')
     const layers = (list: Project['layers']) =>
-      list.map((l) => (l.image ? { ...l, image: { ...l.image, asset: prefix + l.image.asset } } : l))
+      list.map((l) =>
+        mapSheets(
+          l.image ? { ...l, image: { ...l.image, asset: prefix + l.image.asset } } : l,
+          (id) => prefix + id,
+        ),
+      )
     const view = {
       ...q,
       layers: layers(q.layers),
@@ -197,7 +210,7 @@ async function publish(source: Project, o: Options, external = false) {
     expressions: q.expressions?.map((e) => e.name) ?? [],
     preview,
   }
-  return catalog<CatalogItem>('publish', info, JSON.stringify(data))
+  return catalog<CatalogItem>('publish', info, JSON.stringify(forStorage(data)))
 }
 function find(p: Project, id: string) {
   return must(

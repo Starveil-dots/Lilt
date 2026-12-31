@@ -37,10 +37,10 @@ function describe(identity, ids) {
     }
   }
   const fixed = digest(data)
-  const { captions, language, grade, film, len, panelClock, ...encoding } = attrs
+  const { captions, language, grade, film, len, panelClock, fx, media, ...encoding } = attrs
   const { camera, ...cut } = options ?? {}
   const tags = {
-    camera: digest([camera, source?.clips?.map((r) => r[2]), windows.map((w) => w.camera)]),
+    camera: digest([camera, source?.clips?.map((r) => r[2]), windows.map((w) => [w.camera, w.quad])]),
     dependency: digest([
       source?.code,
       source?.art,
@@ -49,6 +49,7 @@ function describe(identity, ids) {
       fonts,
       inputs,
       source?.voices,
+      ...(media ? [media] : []),
       data.version,
       data.asset,
       data.archive,
@@ -67,7 +68,7 @@ function describe(identity, ids) {
     ]),
     settings: digest(encoding),
     subtitles: digest([language, captions]),
-    composition: digest([grade, source?.layers, source?.turns, source?.angles]),
+    composition: digest([grade, source?.layers, source?.turns, source?.angles, ...(fx ? [fx] : [])]),
   }
   return { fixed, layers, tags }
 }

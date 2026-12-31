@@ -1,3 +1,9 @@
+const utf8 = new TextEncoder()
+export async function fingerprint(input: string) {
+  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-384', utf8.encode(input)))
+  return btoa(String.fromCharCode(...bytes))
+}
+
 // In-memory constructors and schema validation create the same data in a
 // different property order. Do not invalidate a sealed segment on reopen.
 // Preserve insertion order for records a brush can enumerate by alias.

@@ -24,6 +24,7 @@ function plan(scene: Project) {
     if (shot?.external || shot?.reverse || (shot && shot.speed !== 1)) return
     const first = Math.max(start, Math.floor(from))
     const { p, t } = shotFrame(scene, first)
+    if (p.layers.some((l) => l.live?.media)) return
     if (!needsLookahead(p)) continue
     const layers = p.layers.filter((l) => {
       const pr = l.live?.program

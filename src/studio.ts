@@ -23,6 +23,7 @@ import { type BrushKind, type Brush, basicBrush } from './core/art'
 import { type Preset, preset, putKey, dropKey, value, setValue } from './core/motion'
 import { type Plan, explain } from './core/plan'
 import { type Drawing, beginDrawing, drawingEnd, extendDrawing, releaseDrawing } from './core/drawing'
+import { releaseMaterials } from './core/production/media-state'
 import { releaseUnused } from './core/images'
 import { freeSounds } from './core/audio'
 import { blankBitmap, outputColors } from './core/pixel'
@@ -174,6 +175,7 @@ export const useStudio = create<State>(() => ({
 export const get = useStudio.getState
 export const update = useStudio.setState
 useStudio.subscribe((s, old) => {
+  if (s.p !== old.p && (s.p.layers !== old.p.layers || s.p.clips !== old.p.clips)) releaseMaterials(old.p, s.p)
   if (old.drawing && old.drawing.id !== s.drawing?.id) {
     releaseDrawing(old.drawing, !old.drawing.live && !old.preview)
   }

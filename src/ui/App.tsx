@@ -32,7 +32,7 @@ import {
   Link2,
 } from 'lucide-react'
 import { type Layer, type Project, clamp, mod, activeCell } from '../core/model'
-import { render } from '../core/render'
+import { displayFrame as render } from '../core/render'
 import { getImage, imageCrop } from '../core/images'
 import { handles } from '../core/art'
 import { point, transform } from '../core/motion'

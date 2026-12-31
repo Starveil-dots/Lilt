@@ -1,7 +1,8 @@
 import { type Project, activeCell } from '../model'
 import { transform, fields, value } from '../motion'
 import { localPaths } from '../morph'
-import { viewOf, atSegment, timeline, readyFrame, type Segment } from './cuts'
+import { viewOf, atSegment, timeline, readyFrame, type Segment, shotFrame } from './cuts'
+import { watchMaterials, feedsFor, revisions, forRecipe } from './media-state'
 import { requireFrame } from './evaluate'
 import { cacheDescription } from './cache-key'
 import type { Sink } from '../png'
@@ -27,8 +28,11 @@ import {
 import { combineRow, type LayerReuse } from '../ink/workload'
 import { Evidence, replayable } from './segment-proof'
 import { shareWindows } from '../ink/panel-archive'
+import { fxIdentity } from './frame-fx'
+import { isScreen } from './effect-data'
 
 export type MovieStats = {
+  brushWorkers?: number
   encoded: string[]
   reused: string[]
   segments?: { shot: string; from: number; to: number; reused: boolean }[]
@@ -85,7 +89,13 @@ function recipe(p: Project) {
       if (row.clip === clip) needed.add(row.source)
   const rows = actions(p)
     .filter((c) => needed.has(c.action.id))
-    .map((c) => ({ id: c.action.id, fps: c.fps, frames: c.frames, loop: c.loop, layers: c.layers }))
+    .map((c) => ({
+      id: c.action.id,
+      fps: c.fps,
+      frames: c.frames,
+      loop: c.loop,
+      layers: c.action.id === id ? c.layers.map(forRecipe) : c.layers,
+    }))
   const art = new Set<string>(),
     code = new Set<string>(),
     images = new Set<string>()
@@ -96,8 +106,10 @@ function recipe(p: Project) {
       for (const v of Object.values(l.live?.program?.uses ?? {})) art.add(v)
       for (const k of l.live?.program?.modules ?? []) code.add(k)
       if (l.image) images.add(l.image.asset)
+      for (const im of Object.values(l.live?.program?.images ?? {})) images.add(im.asset)
     }
   const f = b?.flat
+  const effects = b?.effects?.filter((v) => needed.has(v.clip) && !isScreen(v.type))
   return {
     rows,
     palette: p.pixel,
@@ -109,7 +121,7 @@ function recipe(p: Project) {
       ?.filter((v) => needed.has(v.clip))
       .map((v) => [v.clip, v.speaker, v.from, v.values, v.closed]),
     clips: [...needed].map((k) => [k, b?.rigs?.[k], b?.cameras[k], f?.beats[k], f?.songStarts?.[k]]),
-    layers: b?.effects?.filter((v) => needed.has(v.clip)),
+    layers: effects?.length ? effects : undefined,
     turns: b?.turns?.filter((v) => needed.has(v.clip)),
     angles: b?.angles?.filter((v) => needed.has(v.clip)),
     strips: b?.strips?.filter((v) => needed.has(v.clip)),
@@ -119,13 +131,25 @@ function recipe(p: Project) {
     code: f?.modules?.filter((v) => code.has(v.id)),
   }
 }
-function signature(p: Project, o: Options, r: Range, job: FrameJob) {
+async function signature(p: Project, o: Options, r: Range, job: FrameJob) {
   const s = r.row?.shot,
     root = viewOf(p)?.root ?? p,
     f = root.production?.flat
   const pipe = job.pipeline
+  let media
+  if (!s?.external && clipProject(root, s?.clip).layers.some((l) => !!l.live?.media)) {
+    media = []
+    for (let i = 0; i < r.length; i++) {
+      const frame = shotFrame(p, time(p, o, r.start + i))
+      media.push(await revisions(frame.p, frame.t, s?.hidden))
+    }
+  }
   const attrs = {
     engine: 11,
+    media,
+    fx: s?.external
+      ? undefined
+      : fxIdentity(p, clipProject(root, s?.clip), r.length, (i) => time(p, o, r.start + i)),
     fast: !!o.fast,
     kind: o.kind,
     w: o.w,
@@ -322,6 +346,7 @@ async function plannedRanges(p: Project, o: Options, pipe: Pipeline) {
   return list
 }
 async function inspectSegments(p: Project, o: Options, report: Notify, pipe: Pipeline, preview: boolean) {
+  const verifyMedia = await watchMaterials(viewOf(p)?.root ?? p)
   const movie = window.lilt!.movie,
     base = { kind: o.kind, fps: o.fps }
   const list = await plannedRanges(p, o, pipe),
@@ -341,8 +366,13 @@ async function inspectSegments(p: Project, o: Options, report: Notify, pipe: Pip
     report((weight * i) / list.length, '核对 ' + job.name)
     const root = viewOf(p)?.root ?? p
     if (root.production?.flat?.film && r.row?.shot.external) await prepareEditing(r.row.shot.external, root)
-    if (!r.row?.shot.external) job.track = replayable(clipProject(root, r.row?.shot.clip))
-    const identity = signature(p, o, r, job)
+    if (!r.row?.shot.external) {
+      const scene = clipProject(root, r.row?.shot.clip)
+      job.track = replayable(scene)
+      const feeds = feedsFor(scene)
+      if (feeds.length) job.feeds = feeds
+    }
+    const identity = await signature(p, o, r, job)
     const options = {
       ...base,
       track: job.track,
@@ -407,7 +437,7 @@ async function inspectSegments(p: Project, o: Options, report: Notify, pipe: Pip
     encoded: stats.encoded,
     reused: stats.reused,
   }
-  return { stats, segmentsDone, todo, all, transparency, completed }
+  return { stats, segmentsDone, todo, all, transparency, completed, verifyMedia }
 }
 export async function planMovie(p: Project, o: Options, report: Notify) {
   if (!window.lilt || !['mp4', 'mov'].includes(o.kind)) throw Error('重渲预估仅用于桌面版 MP4 / MOV')
@@ -451,6 +481,7 @@ async function attempt(p: Project, o: Options, write: Sink, report: Notify, pipe
   })
   const notices = new Set<string>()
   const store = (shot: string, entry: SegmentResult) => {
+    if (entry.work.workers) stats.brushWorkers = Math.max(stats.brushWorkers ?? 0, entry.work.workers)
     stages.preflight += entry.work.compute
     stages.paintEncode += entry.paint
     const loss = entry.work.dropped
@@ -519,6 +550,7 @@ async function attempt(p: Project, o: Options, write: Sink, report: Notify, pipe
     release()
   }
   if (fault) throw fault
+  await planned.verifyMedia?.()
   const empty = { segments: 0, skipped: 0, missing: 0 }
   const missing = new Map<string, { from: number; count: number }>()
   for (const row of stats.localPrograms ?? []) {

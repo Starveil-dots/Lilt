@@ -33,19 +33,21 @@ function summary(p: Project, l: Layer, t: number) {
     ),
     live: live
       ? {
-          kind: live.panel
-            ? 'panel'
-            : live.program
-              ? 'program'
-              : live.text
-                ? 'text'
-                : live.cards
-                  ? 'cards'
-                  : live.cord
-                    ? 'cord'
-                    : live.part
-                      ? 'part'
-                      : 'anchor',
+          kind: live.media
+            ? 'media'
+            : live.panel
+              ? 'panel'
+              : live.program
+                ? 'program'
+                : live.text
+                  ? 'text'
+                  : live.cards
+                    ? 'cards'
+                    : live.cord
+                      ? 'cord'
+                      : live.part
+                        ? 'part'
+                        : 'anchor',
           art: live.cards?.findLast((a) => a.t <= t)?.art,
         }
       : undefined,

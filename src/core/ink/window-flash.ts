@@ -42,11 +42,13 @@ function measure(step: number, fps: number) {
     }
     history[i] = ((history[i] << 2) | (rise ? 1 : fall ? 2 : 0)) & 63
   }
-  function end(t: number) {
+  function end(t: number, repeat = false) {
     for (let y = 0, i = 0; y < rows; y++) {
       let acc = 0
       for (let x = 1; x <= cols; x++, i++) {
-        const v = history[i]
+        // A duplicate sample cannot cross a new extremum. Its age still
+        // matters: shift out old votes and advance the one-second window.
+        const v = repeat ? (history[i] = (history[i] << 2) & 63) : history[i]
         acc += Number(!!(v & 21)) - Number(!!(v & 42))
         area[(y + 1) * stride + x] = area[y * stride + x] + acc
       }
@@ -101,29 +103,43 @@ export function windowFlash(width: number, height: number, fps: number) {
     Y = axis(height, rows)
   const lum = measure(0.1, fps),
     red = measure(20, fps)
-  function push(pixels: Uint8ClampedArray, t: number) {
-    let i = 0
-    for (const row of Y)
-      for (const col of X) {
+  // Precompute the exact area footprint of each cell once. Keep the same
+  // row-major sum order and double precision, including half-byte ties.
+  const taps = X.reduce((n, v) => n + v.length, 0) * Y.reduce((n, v) => n + v.length, 0)
+  const offset = new Uint32Array(taps),
+    weight = new Float64Array(taps),
+    stops = new Uint32Array(size)
+  let at = 0,
+    cell = 0
+  for (const row of Y)
+    for (const col of X) {
+      for (const y of row)
+        for (const x of col) {
+          offset[at] = 4 * (width * y.n + x.n)
+          weight[at++] = x.amount * y.amount
+        }
+      stops[cell++] = at
+    }
+  function push(pixels: Uint8ClampedArray, t: number, repeat = false) {
+    if (!repeat)
+      for (let i = 0, j = 0; i < size; i++) {
         let r = 0,
           g = 0,
           b = 0
-        for (const y of row)
-          for (const x of col) {
-            const k = 4 * (width * y.n + x.n),
-              scale = x.amount * y.amount
-            r += pixels[k] * scale
-            g += pixels[k + 1] * scale
-            b += pixels[k + 2] * scale
-          }
+        for (const end = stops[i]; j < end; j++) {
+          const k = offset[j],
+            scale = weight[j]
+          r += pixels[k] * scale
+          g += pixels[k + 1] * scale
+          b += pixels[k + 2] * scale
+        }
         r = light[Math.round(r)]
         g = light[Math.round(g)]
         b = light[Math.round(b)]
         lum.vote(i, 0.2126 * r + 0.7152 * g + 0.0722 * b)
         red.vote(i, r / (r + g + b + 1e-6) >= 0.8 ? Math.max(0, (r - g - b) * 320) : 0)
-        i++
       }
-    return { light: lum.end(t), red: red.end(t) }
+    return { light: lum.end(t, repeat), red: red.end(t, repeat) }
   }
   function summary() {
     const r = red.summary()

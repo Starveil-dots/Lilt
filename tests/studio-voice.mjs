@@ -35,7 +35,7 @@ try {
   await field('锁闭区间').fill('5-8')
   await click('按对白取样')
   await h.by('只改锁闭').waitFor()
-  await page.locator('.pTools input[accept=".wav"]').setInputFiles(file('2400.wav'))
+  await field('选择替换录音').setInputFiles(file('2400.wav'))
   await page.getByText(/这段开度仍对应旧录音/).waitFor()
   await shot('stale')
   await click('按新录音重算')

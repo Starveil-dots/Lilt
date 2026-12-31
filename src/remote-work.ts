@@ -54,6 +54,8 @@ export function busyError(task = 'editor', readable = false, code = 'LILT_BUSY')
     hit: '追笔',
     guard: '返修核对',
     contacts: '接触检查',
+    anchors: '接点导出',
+    flash: '成片闪光检查',
     compare: '版本比对',
   }
   return new WorkError(
@@ -169,6 +171,7 @@ export async function runJob<T>(
       if (active !== job || job.cancelled) return
       job.cancelled = reason || 'abort'
       if (task === 'render') void window.lilt?.movie('reset').catch(() => {})
+      if (task === 'flash') void window.lilt?.media('abortFlash', { id: job.taskId }).catch(() => {})
     },
   }
   active = job
@@ -181,7 +184,7 @@ export async function runJob<T>(
       fraction: Math.min(1, Math.max(0, fraction)),
     }
     notify?.(job.progress)
-    if (job.cancelled && task !== 'check')
+    if (job.cancelled && task !== 'check' && task !== 'flash')
       throw Error(job.cancelled === 'timeout' ? '任务长时间无进展，已停止' : '已停止任务')
   }
   try {
@@ -193,4 +196,31 @@ export async function runJob<T>(
       queueMicrotask(wakeReads)
     }
   }
+}
+
+export function checkFlashFile(
+  file: string,
+  range: { from?: number; to?: number } = {},
+  subscribe?: Parameters<typeof runJob>[2],
+  notify?: Parameters<typeof runJob>[3],
+) {
+  const native = window.lilt
+  if (!native) throw Error('请在桌面版用本机 FFmpeg 检查成片')
+  return runJob('flash', 1, subscribe, notify, async (report, reason) => {
+    const id = active!.taskId
+    if (reason()) throw Error('已取消成片检查')
+    const release = native.onMediaProgress((key, n, total) => {
+      if (key === id) report(n / total, '检查成片闪光', n, total)
+    })
+    try {
+      return (await native.media('flash', {
+        id,
+        file,
+        from: range.from,
+        to: range.to,
+      })) as import('./core/ink/flash-report').FlashReport
+    } finally {
+      release()
+    }
+  })
 }

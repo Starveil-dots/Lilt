@@ -18,6 +18,7 @@ import { looks } from './look'
 import { finishes } from '../ink/grade'
 import { grids } from './rigmesh'
 import { drivesScene } from '../ink/program'
+import { layerFilters, shutterSamples } from './frame-fx'
 type Progress = (n: number, stage: string, frame: number, total: number) => void
 const box = z.tuple([z.number(), z.number(), z.number().positive(), z.number().positive()])
 const frameOpt = z.object({
@@ -294,6 +295,10 @@ export async function compare(
         !f.p.pixel &&
         !l.image &&
         !l.live?.panel &&
+        !l.live?.media &&
+        !layerFilters.has(l) &&
+        !shutterSamples.has(l) &&
+        !localPaths(l, f.p, f.t).some((s) => s.sprite) &&
         !l.pins.length &&
         !looks.has(l) &&
         !finishes.has(l) &&
@@ -329,6 +334,11 @@ export async function compare(
       const left = u.getContext('2d')!.getImageData(0, 0, w, h).data,
         right = v.getContext('2d')!.getImageData(0, 0, w, h).data
       const diff = grid ? new ImageData(w, h) : undefined
+      // Most retakes differ in only a small patch. Full RGBA equality
+      // can be checked in one read; keep the old channel-wise accounting
+      // for every changed pixel, including hidden RGB and alpha.
+      const rgbaA = new Uint32Array(left.buffer, left.byteOffset, w * h)
+      const rgbaB = new Uint32Array(right.buffer, right.byteOffset, w * h)
       let hits = 0,
         largest = 0,
         x0 = w,
@@ -338,6 +348,7 @@ export async function compare(
       for (let y = 0, i = 0; y < h; y++)
         for (let x = 0; x < w; x++, i += 4) {
           if (diff) diff.data[i + 3] = 255
+          if (rgbaA[i >>> 2] === rgbaB[i >>> 2]) continue
           if (rects.length && rects.some((r) => x >= r[0] && y >= r[1] && x < r[2] && y < r[3])) continue
           const d = Math.max(
             Math.abs(left[i] - right[i]),

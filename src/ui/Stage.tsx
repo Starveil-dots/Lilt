@@ -52,7 +52,8 @@ import {
   type BrushKind,
   type Brush,
 } from '../core/art'
-import { render } from '../core/render'
+import { isScreen } from '../core/production/effect-data'
+import { displayFrame as render } from '../core/render'
 import { activeCell, near, type Rect } from '../core/model'
 import { BitmapEdit, region, within } from '../core/pixel'
 import { current } from '../core/clips'
@@ -506,10 +507,11 @@ export function Stage() {
   const onion = useStudio((s) => s.onion),
     solo = useStudio((s) => s.solo)
   const live =
-    !!p.production?.flat &&
+    !!p.production &&
     (p.layers.some((l) => !!l.live) ||
-      p.production.flat.grades.length > 0 ||
-      p.production.flat.subtitles.length > 0)
+      p.production.effects?.some((e) => isScreen(e.type)) ||
+      !!p.production.flat?.grades.length ||
+      !!p.production.flat?.subtitles.length)
   const authored = p.production && (raw || !live) && !playing && mode !== 'note' && !get().preview
   const issue =
     live && !authored && !(playing && readyPreview(p)) ? programErrors(evaluate(p, time).p)[0] : undefined

@@ -20,6 +20,7 @@ import { filmScored, frameNumber } from '../ink/score'
 import { shotMoment } from './shot-clock'
 import { splitAt, cropTrack } from './curves'
 import { loadExternal, sourceScene, editingScene } from './external'
+import { needMedia } from './media-state'
 
 export const shotCommand = z.strictObject({
   op: z.literal('shot'),
@@ -63,7 +64,17 @@ export const cameraCommand = z.strictObject({
   enabled: z.boolean().optional(),
   reset: z.boolean().optional(),
   deleteKey: z.boolean().optional(),
-  shake: z.strictObject({ strength: pos, decay: z.int().positive() }).optional(),
+  shake: z
+    .strictObject({
+      strength: z.number().nonnegative(),
+      decay: z.int().positive(),
+      hz: pos.optional(),
+      seed: z.int().min(-2147483648).max(2147483647).optional(),
+      rotation: z.number().optional(),
+      zoom: z.number().optional(),
+      angle: z.number().optional(),
+    })
+    .optional(),
 })
 export type CutCommand =
   | z.infer<typeof shotCommand>
@@ -228,9 +239,13 @@ export function atSegment(p: Project, time: number) {
   const v = viewOf(p)
   return v?.segments.find((s) => time < s.end) ?? v?.segments.at(-1)
 }
-export async function readyFrame(p: Project, time: number) {
-  const external = atSegment(p, time)?.shot.external
+export async function readyFrame(p: Project, time: number, geometryOnly = false) {
+  const row = atSegment(p, time)
+  const external = row?.shot.external
   if (external) await loadExternal(external, viewOf(p)!.root)
+  if (geometryOnly) return
+  const scene = row ? sourceScene(viewOf(p)!.root, row.shot) : p
+  if (scene.layers.some((l) => l.live?.media)) await needMedia(scene, row ? shotFrame(p, time).t : time)
 }
 export function shotFrame(p: Project, time: number) {
   const v = views.get(p)
@@ -377,11 +392,22 @@ export function editCut(p: Project, cmd: CutCommand) {
     cam[k] = tr
   }
   if (cmd.shake) {
-    const { strength, decay } = cmd.shake
+    const { strength, decay, seed = 0, rotation = 0, zoom = 0, angle = 0 } = cmd.shake
+    const freq = segment?.fps ?? p.fps
+    const hz = cmd.shake.hz ?? Math.min(8, freq * 0.4)
+    if (hz >= freq / 2) throw Error('震动频率必须小于当前帧率的一半：' + freq / 2 + ' Hz')
+    const dir = (angle * Math.PI) / 180
+    let mixed = seed | 0
+    mixed = Math.imul(mixed ^ (mixed >>> 16), 0x7feb352d)
+    mixed = Math.imul(mixed ^ (mixed >>> 15), 0x846ca68b)
+    const phase = ((mixed >>> 0) / 4294967296) * Math.PI * 2
+    const cosine = Math.cos(dir),
+      sine = Math.sin(dir)
     const t = frame ?? 0
     const last = shot ? timeline(p).find((r) => r.shot.id === shot.id)!.frames : p.frames
     if (t + decay > last) throw Error('震动超出镜头，请缩短衰减时间')
-    for (const axis of ['x', 'y'] as const) {
+    for (const axis of ['x', 'y', 'rotation', 'zoom'] as const) {
+      if (!(axis === 'zoom' ? zoom : axis === 'rotation' ? rotation : strength)) continue
       const orig = cam[axis],
         clock = { frames: last, loop: false },
         finish = t + decay
@@ -395,11 +421,23 @@ export function editCut(p: Project, cmd: CutCommand) {
         if (cue && !orig.keys.some((k) => near(k.t, lead))) bind(tr, lead)
       }
       for (let i = 0; i <= decay; i++) {
-        const wave = axis === 'x' ? Math.cos(2.7 * i) : Math.sin(i * 2.14 + 0.67)
+        const beat = (2 * Math.PI * hz * i) / freq
+        const main = Math.cos(beat + phase)
+        const side = 0.24 * Math.sin(beat + phase * 1.59)
+        const wave =
+          axis === 'x'
+            ? strength * (main * cosine - side * sine)
+            : axis === 'y'
+              ? strength * (main * sine + side * cosine)
+              : axis === 'rotation'
+                ? rotation * Math.sin(beat + phase + 0.67)
+                : zoom * main
+        const before = value(orig, t + i, clock)
+        const next = i === decay ? before : before + wave * (1 - i / decay) ** 2
         putKey(
           tr,
           t + i,
-          value(orig, t + i, clock) + wave * strength * (1 - i / decay) ** 2,
+          axis === 'zoom' && i !== decay ? Math.max(0.001, next) : next,
           i === decay ? undefined : 'linear',
         )
         if (cue) bind(tr, t + i)

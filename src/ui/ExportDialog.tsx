@@ -14,6 +14,7 @@ import {
 } from 'lucide-react'
 import { useStudio, get, modal, notify, update } from '../studio'
 import { Btn, Dialog, Num, Select, Color } from './parts'
+import { materialSources } from '../core/production/media-state'
 import { settings, outputNames, type Options, exportTo, rasterLayer } from '../core/export'
 import { atlasSize } from '../core/game'
 import { fmt } from '../core/model'
@@ -270,6 +271,13 @@ export function ExportDialog() {
   }
   let note = '',
     bad = ''
+  const plateCount =
+    kind === 'html'
+      ? materialSources(root)
+          .filter((s) => s.file)
+          .reduce((n, s) => n + s.frames, 0)
+      : 0
+  if (plateCount && !o.embed) bad = '离线播放需要勾选内嵌素材。'
   if (p.pixel && kind !== 'html') {
     try {
       requireScale(p, o.w, o.h)
@@ -410,6 +418,12 @@ export function ExportDialog() {
                 onChange={(audioBitrate) => patch({ audioBitrate })}
               />
             </div>
+          )}
+          {plateCount > 0 && (
+            <label className="check">
+              <input type="checkbox" checked={!!o.embed} onChange={(e) => patch({ embed: e.target.checked })} />
+              内嵌外链素材（{plateCount} 源帧，视频按 PNG 写入，体积会增加）
+            </label>
           )}
           {kind !== 'html' && (
             <>

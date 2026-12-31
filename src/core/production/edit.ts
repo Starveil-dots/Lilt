@@ -7,9 +7,13 @@ import { editTiming, timingCommand } from './timing'
 import { editCut, timeline, cameraAt, cameraCommand, filmCommand, shotCommand } from './cuts'
 import { clipID } from './data'
 import { editSound, soundCommand, lipCommand } from './audio'
+import { duckCommand, gainAt } from './gain'
 import { voiceCommand, editVoice, voiceRows, stale } from './voice'
 import { panelCommand, editPanel } from './panel-edit'
 import { panelInfo } from '../ink/panel-data'
+import { mediaInfo } from '../ink/media-data'
+import { pickFrame } from './media-state'
+import { mediaCommand, editMaterial } from './media-edit'
 import { prepareWindowArt } from '../images'
 import { mouthValues } from '../ink/live-inputs'
 import { angleCommand, turnCommand, editAngle } from './angles'
@@ -57,9 +61,11 @@ export const commands = [
   filmCommand,
   shotCommand,
   soundCommand,
+  duckCommand,
   lipCommand,
   voiceCommand,
   panelCommand,
+  mediaCommand,
   angleCommand,
   turnCommand,
   boneCommand,
@@ -98,9 +104,11 @@ export const commandNames: Record<StudioCommand['op'], string> = {
   film: '全片设置',
   shot: '编排镜头',
   sound: '调整混音',
+  duck: '音效避让',
   lip: '对白口型',
   voice: '逐帧开度',
   panel: '矢量分窗',
+  media: '素材片段',
   angle: '登记角色角度',
   turn: '角色转身',
   bone: '骨骼与正向运动',
@@ -133,7 +141,11 @@ export function commandHelp(op?: string, brief = false, full = false) {
   const data = matches.map((s) => ({
     name: s.shape.op.value,
     schema: z.toJSONSchema(
-      s.shape.op.value === 'panel' ? panelCommand.omit({ frozen: true, reverseFace: true }) : s,
+      s.shape.op.value === 'panel'
+        ? panelCommand.omit({ frozen: true, reverseFace: true })
+        : s.shape.op.value === 'media'
+          ? mediaCommand.omit({ resolved: true })
+          : s,
       { reused: full ? 'inline' : 'ref' },
     ),
   }))
@@ -178,10 +190,14 @@ function run(p: Project, cmd: StudioCommand): unknown {
       return editTiming(p, cmd)
     case 'sound':
       return editSound(p, cmd)
+    case 'duck':
+      throw Error('分析音效需要异步提交')
     case 'voice':
       return editVoice(p, cmd)
     case 'panel':
       return editPanel(p, cmd)
+    case 'media':
+      return editMaterial(p, cmd)
     case 'lip':
       throw Error('对口型需要单独提交')
     case 'camera':
@@ -292,6 +308,8 @@ export async function executeAsync(p: Project, commands: unknown, action?: strin
 }
 export type Query = {
   topic?: string
+  film?: boolean
+  format?: 'json' | 'tsv'
   action?: string
   shot?: string
   layers?: string[]
@@ -309,6 +327,8 @@ export function queryProject(source: Project, req: Query = {}): unknown {
   const b = p.production,
     id = clipID(p)
   const topic = req.topic ?? 'overview'
+  if ((req.from !== undefined || req.to !== undefined) && topic !== 'context')
+    throw Error(topic + ' 不支持 from / to，请按单帧查询')
   if (topic === 'checkIgnore') return b?.flat?.ignores ?? []
   if (topic === 'beats') return { grid: score(p), film: b?.flat?.film, at: clockAt(p, req.time ?? 0) }
   if (topic === 'subtitles')
@@ -336,6 +356,19 @@ export function queryProject(source: Project, req: Query = {}): unknown {
       if (!v) return []
       return [{ layer: l.id, name: l.name, ...panelInfo(v) }]
     })
+  if (topic === 'media')
+    return p.layers.flatMap((l) => {
+      const v = l.live?.media
+      if (!v || (req.layers?.length && !req.layers.includes(l.id)) || (req.id && req.id !== l.id)) return []
+      return [
+        {
+          layer: l.id,
+          name: l.name,
+          ...mediaInfo(v),
+          sourceFrame: pickFrame(p, l, req.time ?? 0)?.index ?? null,
+        },
+      ]
+    })
   if (topic === 'audio')
     return {
       mouths: b?.mouths
@@ -349,7 +382,10 @@ export function queryProject(source: Project, req: Query = {}): unknown {
         })),
       voices: voiceRows(p, !!req.full),
       master: p.audio,
-      clips: b?.audio ?? [],
+      clips:
+        req.time === undefined
+          ? (b?.audio ?? [])
+          : (b?.audio?.map((a) => ({ ...a, currentGain: gainAt(a, req.time!) })) ?? []),
       film: b?.music ?? 'shots',
     }
   if (topic === 'effects') return b?.effects?.filter((e) => e.clip === id) ?? []
@@ -442,6 +478,7 @@ export function queryProject(source: Project, req: Query = {}): unknown {
       'audio',
       'voices',
       'panels',
+      'media',
       'effects',
       'rig',
       'strips',

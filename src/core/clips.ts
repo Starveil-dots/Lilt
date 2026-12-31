@@ -16,6 +16,8 @@ import {
 import { value } from './motion'
 import { editCel } from './morph'
 import { panelPose, panelReading } from './ink/panel-data'
+import { sheets } from './ink/sprite'
+import { materialIndex } from './ink/media-data'
 
 export function current(p: Project): Clip {
   const { frames, fps, loop, layers, audio, markers, range } = p
@@ -54,6 +56,18 @@ export function uniqueAction(p: Project, name: string) {
 export function duplicateClip(p: Project, name: string, t: number, still: boolean) {
   const c = structuredClone(current(p))
   for (const [i, l] of c.layers.entries()) {
+    const media = l.live?.media
+    if (media) {
+      media.source = p.layers[i].live!.media!.source
+      if (still) {
+        const frame = materialIndex(media, t, p.fps)
+        if (frame === undefined) l.visible = false
+        media.freeze = frame ?? 0
+        media.start = 0
+        delete media.to
+        delete media.timeKeys
+      }
+    }
     const pane = l.live?.panel
     if (!pane) continue
     const original = p.layers[i].live!.panel!
@@ -64,13 +78,14 @@ export function duplicateClip(p: Project, name: string, t: number, still: boolea
     if (!still) continue
     const pose = panelPose(original, t, p.fps)
     if (!pose) l.visible = false
-    const { f, camera, turn, curl } = panelReading(original, t, p.fps)
+    const { f, camera, turn, curl, quad } = panelReading(original, t, p.fps)
     pane.from = 0
     delete pane.to
     pane.clock = 'action'
     pane.timeKeys = [{ frame: 0, source: Math.min(original.source.frames - 1, f) }]
     pane.camera = [{ frame: 0, ...camera }]
     if (pane.paper) pane.paper.keys = [{ frame: 0, turn, curl }]
+    if (quad) pane.quad = [{ frame: 0, points: quad }]
   }
   c.action = {
     id: uid(),
@@ -242,6 +257,13 @@ export function replaceSheet(p: Project, old: string, id: string, src: string) {
   if (list.some((l) => l.locked)) throw Error('该图块还有被锁定的引用，请先解锁')
   p.assets[id] = src
   for (const l of list) l.image!.asset = id
+  for (const c of [p, ...(p.clips ?? [])])
+    for (const l of c.layers)
+      for (const ref of sheets(l))
+        if (ref.asset === old) {
+          if (l.locked) throw Error('贴图被锁定的程序层引用：' + l.name)
+          ref.asset = id
+        }
   if (p.tileNames?.[old]) p.tileNames[id] = p.tileNames[old]
   pruneAssets(p)
 }

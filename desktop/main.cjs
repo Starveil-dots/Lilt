@@ -3,6 +3,8 @@ const path = require('node:path')
 const fs = require('node:fs/promises')
 const { Bridge, connectModel, stopAI, codex, ffmpeg } = require('./assist.cjs')
 const { FileSession } = require('./files.cjs')
+const { MediaSession } = require('./media.cjs')
+const { FootageStore } = require('./footage.cjs')
 const { Transfers } = require('./transfer.cjs')
 const { Catalog } = require('./catalog.cjs')
 const { Movie } = require('./movie.cjs')
@@ -138,12 +140,23 @@ else {
     files = new FileSession(win, app.getPath('userData'), dialog, shell)
     const transfers = new Transfers(ipcMain, win)
     const catalog = new Catalog(app.getPath('userData'))
-    const movie = new Movie(app.getPath('userData'), (key, n) => {
-      if (!contents.isDestroyed() && !contents.isCrashed()) contents.send('studio:segment', key, n)
+    const media = new MediaSession((id, count, total) => {
+      if (!contents.isDestroyed() && !contents.isCrashed())
+        contents.send('studio:media-progress', id, count, total)
     })
+    const footage = new FootageStore()
+    const movie = new Movie(
+      app.getPath('userData'),
+      (key, n) => {
+        if (!contents.isDestroyed() && !contents.isCrashed()) contents.send('studio:segment', key, n)
+      },
+      footage,
+    )
     const shutdown = async () => {
       if (canQuit) return
       canQuit = true
+      footage.stop()
+      media.stop()
       stopAI()
       bridge.close()
       await files.finish(true).catch(() => {})
@@ -163,6 +176,8 @@ else {
     // A crash loop must not keep an invisible single-instance lock.
     contents.on('render-process-gone', async (_e, details) => {
       if (canQuit) return
+      footage.stop()
+      media.stop()
       bridge.close()
       stopAI()
       const repeat = recovering || (lastCrash && Date.now() - lastCrash.at < 30000)
@@ -193,6 +208,21 @@ else {
       fonts: (...args) => require('./fonts.cjs').fontData(...args),
       catalog: (...args) => catalog.call(...args),
       movie: (...args) => movie.call(...args),
+      media: (op, args) => transfers.reply(media.call(op, args)),
+      footage: async (op, args) => {
+        if (op === 'open') return footage.open(args)
+        if (op === 'frame') return footage.frame(args.token, args.index, 0, !!args.portable)
+        if (op === 'choose') {
+          const dir = args.kind === 'sequence'
+          const response = await dialog.showOpenDialog(win, {
+            title: dir ? '选择 PNG 序列目录' : '选择本机视频',
+            properties: [dir ? 'openDirectory' : 'openFile'],
+            filters: dir ? [] : [{ name: '本机视频', extensions: ['mp4', 'mov', 'mkv', 'webm', 'm4v', 'avi'] }],
+          })
+          return response.canceled ? null : response.filePaths[0]
+        }
+        throw Error('未知素材请求')
+      },
       copyText: (text) => {
         if (typeof text === 'string') clipboard.writeText(text)
       },

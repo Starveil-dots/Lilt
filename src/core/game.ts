@@ -6,6 +6,9 @@ import { render } from './render'
 import { canvas } from './images'
 import { sizeCanvas } from './deform'
 import { floatContext } from './precision'
+import { supportsScreenEffects, verifyPlane } from './production/frame-fx'
+import { requireFrame } from './production/evaluate'
+import { needMedia } from './production/media-state'
 
 export type AtlasOptions = {
   w: number
@@ -186,7 +189,7 @@ export async function game(p: Project, o: AtlasOptions, write: Sink, report: (ra
       page.height,
       8,
       o.sample,
-      (ctx, { x, y, w, h, sample: aa }) => {
+      async (ctx, { x, y, w, h, sample: aa }) => {
         const col = Math.max(0, Math.floor(x / layout.tw)),
           row = Math.max(0, Math.floor(y / layout.th))
         const right = Math.min(page.cols, Math.ceil((x + w) / layout.tw)),
@@ -201,8 +204,18 @@ export async function game(p: Project, o: AtlasOptions, write: Sink, report: (ra
               x1 = Math.min(x + w, f.x + o.w),
               y1 = Math.min(y + h, f.y + o.h)
             if (x1 <= x0 || y1 <= y0) continue
+            const wait = needMedia(p, (i * p.fps) / o.fps)
+            if (wait) await wait
+            const scene = requireFrame(p, (i * p.fps) / o.fps)
+            if (supportsScreenEffects(scene.p)) {
+              verifyPlane(o.w, o.h, aa)
+              sizeCanvas(scratch, o.w * aa, o.h * aa)
+              render(c, scene.p, scene.t, { background: o.background })
+              ctx.drawImage(scratch, (f.x - x) * aa, (f.y - y) * aa)
+              continue
+            }
             sizeCanvas(scratch, (x1 - x0) * aa, (y1 - y0) * aa)
-            render(c, p, (i * p.fps) / o.fps, {
+            render(c, scene.p, scene.t, {
               view: [(o.w / p.width) * aa, 0, 0, (o.h / p.height) * aa, (f.x - x0) * aa, (f.y - y0) * aa],
               background: o.background,
             })

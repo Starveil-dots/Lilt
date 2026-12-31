@@ -51,7 +51,7 @@ const optionsByCommand = {
   fonts: '',
   new: 'name width height frames fps pixel loop',
   edit: 'name agent action layer allow baseline tolerance film source',
-  query: 'id action time frame layers shot from to text brief full limit',
+  query: 'id action time frame layers shot film from to text brief full limit format',
   library:
     'id version expected instance name source kind tags layers no-children lock current separate in-place fit embed file action',
   open: '',
@@ -67,7 +67,7 @@ const optionsByCommand = {
   sequence: videoFlags,
   check:
     views +
-    ' flat strict files cuts join layers time frame from to montage points at corners page span size limit freeze degrees gap margin contacts',
+    ' flat strict files cuts join layers time frame from to montage points at corners page span size limit freeze degrees gap margin contacts flash',
   apply: edits,
   draw: edits,
   cancel: '',
@@ -76,6 +76,7 @@ const optionsByCommand = {
   subtitle: 'action film lang font agent offset extend',
   srt: 'action film lang shot from to',
   image: 'action name rows cols columns index hold inset order pixel native fit',
+  media: 'action layer create frame fps speed offset freeze to hold-last extend agent',
   audio: 'action name offset extend id time frame duration gain track film muted fade-in fade-out replace',
   tile: 'action layer time frame tile name',
   marker: 'action time frame kind text',
@@ -181,17 +182,18 @@ const usage = `绘动 Lilt · 本机 AI 画布
   node lilt.cjs draw - --agent 光效 [--stack 10]   另一路独立作画；frame --combined 预检合成
   node lilt.cjs state [--detail | --full --layers id --from 0 --to 8] | protocol | actions | check
   node lilt.cjs check --flat [--from 0 --to 60] [--montage 手和线头.png --page 1] [--freeze 8 --margin 36 --gap 2 --degrees 85]
-  node lilt.cjs query [overview|timing|camera|timeline|audio|voices|panels|rig|effects|poses|strips|links|protocol|history] [--id 指令名]
+  node lilt.cjs query [overview|timing|camera|timeline|audio|voices|panels|rig|effects|poses|strips|links|media|anchors|protocol|history] [--id 指令名]
   node lilt.cjs query protocol --id cord,perform [--brief | --full]  逐项短说明 | 完整展开；默认精简 JSON Schema
   node lilt.cjs query [drawings|anchors|performance|programs|modules|cords|letters|beats|subtitles|style|grades|checkIgnore] [--id ID] [--layers hand --time 12]
   node lilt.cjs query search --text 右手握拳 | query context --layers 头,眼 --from 12 --to 18 | query impact --id 资产或图层ID
+  node lilt.cjs query anchors --layers 图层ID --from 0 --to 60 [--film|--shot 镜头ID] --out 轨迹.tsv
   node lilt.cjs library list|refs|usage|publish|link|shot|open|lock|unlock|update|sync|detach [--id 资产ID] [--instance 引用ID] [--revision n]
   node lilt.cjs revert 提交编号 --revision 版本号   或 revert --agent 名字 --revision 版本号（撤回该成员全部提交）
   node lilt.cjs edit 制作指令.json --revision 版本号 [--action 动作] [--document 工程ID]  可从 - 读单条或数组
   node lilt.cjs edit 改画.json --revision 版本号 --layer 层ID --allow 8,24 [--baseline 旧版.lilt --tolerance 0 --film] 窗外越界整批拒绝
   node lilt.cjs edit 分窗.json --source 原画.lilt --revision 版本号  在 panel 中用 source.file:true 选择这份原稿
   node lilt.cjs frame | render --out 文件 [--film | --shot 镜头ID | --raw]  整片、单镜头或原画
-  node lilt.cjs open 工程.lilt | save --out 新工程.lilt [--gzip] [--embed 另存带源资产和镜头的副本]
+  node lilt.cjs open 工程.lilt | save --out 新工程.lilt [--gzip] [--embed 另存带素材、源资产和镜头的副本]
   node lilt.cjs library publish --kind character --name 角色名 [--layers 身体,服装] [--file 工程.lilt]
   node lilt.cjs render --film --out 全片.mp4 [--fresh --gpu auto|gpu|cpu --fast --jobs 1 --quality 22 --sub zh|en|none --depth 16]  默认复用未改的镜头
   node lilt.cjs render --plan [--film --format mp4|mov --out 重渲.json]  只预估不出片，按镜头列出重绘区间和原因
@@ -218,14 +220,16 @@ const usage = `绘动 Lilt · 本机 AI 画布
   node lilt.cjs check --contacts 规则.json [--film --strict --montage 最险帧.png --out 报告.json]  检查接触、交叠、留白和读数遮挡
   node lilt.cjs check --flat --film [--files S01.lilt,S02.lilt --cuts 切点.png --join 1:球]
   node lilt.cjs frames --sheet 抽帧.png [--times 0,8,16,23 | --from 0 --to 24 --count 4] [--cols 2 --width 1600 --region 60,0,320,340] [--language none|zh|en] [--wait 秒]
+  node lilt.cjs check --flash 成片.mp4 [--from 0 --to 60 --strict] --out 报告.json  本机解码，status 查进度
   frame、frames、compare 可用 --wait 0..120，等待不切换工程版本；--language 与 --sub 等价。
   node lilt.cjs compare 旧.lilt current [--times 0,8,15 --sheet 差异.png --exclude x,y,w,h --tolerance 0 --out 报告.json] 可用 PNG
   node lilt.cjs cache [info|clear] [--limit 4096] [--after auto|clear|keep]  查看或清理渲染缓存，设置上限（MiB）和出片后策略
+  node lilt.cjs media 视频或PNG序列目录 --layer plate [--create 层名 --fps 序列帧率 --frame 起帧 --offset 源帧 --speed 1 --freeze 源帧 --to 止帧 --hold-last --extend]
   node lilt.cjs image 图.png [--name 图层] [--cols 8 --rows 2 --hold 3 --order row --pixel --fit]
   node lilt.cjs tile --layer 眼 --frame 12 --tile 1 [--name 眼_闭]    图块编号从 0 开始
   node lilt.cjs sheet --layer 眼 --out 整表.png [--cell --frame 12]
   node lilt.cjs action 待机 | action --new 微笑 [--still] | expression 笑 --frame 11
-  node lilt.cjs audio 声音.wav --track dialogue|sfx|music [--id sound --replace --frame 8 --gain 0.8 --fade-in 3 --fade-out 6 --film]
+  node lilt.cjs audio 声音.mp3 --track dialogue|sfx|music [--id sound --replace --frame 8 --gain 0.8 --fade-in 3 --fade-out 6 --film]  WAV / MP3 / M4A / FLAC / OGG / AAC / Opus
   node lilt.cjs audio 音乐.wav [--offset 5.5 --extend] | range --from 4 --to 22 | range --clear
   node lilt.cjs marker --frame 12 --kind lyric --text 歌词
   node lilt.cjs markers 时间表.json [--lang ja|zh|both] （也支持 LRC 和 SRT）
@@ -501,6 +505,28 @@ async function main() {
     if (report.guard ? report.guard.outside.count : report.changed) process.exitCode = 2
     return
   }
+  if (cmd === 'check' && has('flash')) {
+    const bad = args.find(
+      (s) =>
+        s.startsWith('--') && !['--flash', '--out', '--from', '--to', '--overwrite', '--strict'].includes(s),
+    )
+    if (bad || pos) throw Error('外部视频检查不接受 ' + (bad || pos))
+    const report = await request({
+      cmd: 'check',
+      flash: path.resolve(flag('flash')),
+      from: number('from'),
+      to: number('to'),
+    })
+    if (report.decoder !== 'ffmpeg') throw Error('当前绘动未支持外部成片检查，请更新到 1.13.0 或更高版本')
+    if (out) await saveBytes(out, JSON.stringify(report, null, 2))
+    console.log(
+      JSON.stringify(
+        out ? { ...report, issues: undefined, reviews: undefined, out: path.resolve(out) } : report,
+      ),
+    )
+    if (report.partial || (has('strict') && report.total > 0)) process.exitCode = 2
+    return
+  }
   if (cmd === 'check' && has('contacts')) {
     if (
       [
@@ -693,10 +719,46 @@ async function main() {
     console.log(JSON.stringify(await request({ ...msg, id: pos ?? flag('id'), agent: flag('agent') })))
     return
   }
+  if (cmd === 'media') {
+    if (!pos || !layer)
+      throw Error('请指定视频文件或 PNG 序列目录，并用 --layer 指定图层 ID，新建可加 --create 层名')
+    const command = {
+      op: 'media',
+      layer,
+      create: flag('create'),
+      file: path.resolve(pos),
+      start: time,
+      fps: number('fps'),
+      speed: number('speed'),
+      offset: number('offset'),
+      freeze: number('freeze'),
+      to: number('to'),
+      holdLast: has('hold-last') || undefined,
+      extend: has('extend'),
+    }
+    const data = await request({
+      ...msg,
+      cmd: 'edit',
+      name: '导入素材片段',
+      agent: flag('agent'),
+      payload: [command],
+    })
+    if (out) await saveBytes(out, JSON.stringify(data, null, 2))
+    console.log(JSON.stringify(data))
+    return
+  }
   if (cmd === 'edit' || cmd === 'query') {
+    const format =
+      cmd === 'query'
+        ? (flag('format') ?? (out && path.extname(out).toLowerCase() === '.tsv' ? 'tsv' : undefined))
+        : undefined
+    if (format && out && path.extname(out).toLowerCase() === '.tsv' && format !== 'tsv')
+      throw Error('TSV 文件需要 tsv 格式')
     if (cmd === 'query')
       msg.payload = {
         topic: pos ?? 'overview',
+        format,
+        film: has('film') || undefined,
         brief: has('brief'),
         id: flag('id'),
         text: flag('text'),
@@ -748,6 +810,22 @@ async function main() {
       msg.agent = flag('agent')
     }
     const result = await request(msg)
+    if (format === 'tsv') {
+      if (typeof result.data !== 'string' || !result.data.startsWith('F\t'))
+        throw Error('当前绘动未提供 TSV，请检查实际运行版本')
+      if (out) {
+        await saveBytes(out, result.data)
+        console.log(
+          JSON.stringify({
+            out: path.resolve(out),
+            documentId: result.documentId,
+            revision: result.revision,
+            frames: result.data.split('\n').length - 2,
+          }),
+        )
+      } else process.stdout.write(result.data)
+      return
+    }
     const protocol = cmd === 'query' && pos === 'protocol'
     const data =
       protocol && has('brief') && typeof result.data === 'string'
@@ -1008,14 +1086,19 @@ async function main() {
     if (!pos) throw Error('请指定文件')
     const ext = path.extname(pos).toLowerCase().slice(1)
     if (cmd === 'image' && !['png', 'jpg', 'jpeg', 'webp', 'avif'].includes(ext))
-      throw Error('仅接受 PNG、JPEG、WebP、AVIF')
-    if (cmd === 'audio' && ext !== 'wav') throw Error('需要 WAV 文件')
+      throw Error(
+        '图片仅接受 PNG、JPEG、WebP、AVIF；视频或 PNG 序列目录请用 media 路径 --layer ID --create 层名',
+      )
+    if (cmd === 'audio' && !['wav', 'mp3', 'm4a', 'flac', 'ogg', 'opus', 'aac'].includes(ext))
+      throw Error('请选择 WAV、MP3、M4A、FLAC、OGG、Opus 或 AAC 文件')
     msg.name = flag('name') || (cmd === 'image' ? path.parse(pos).name : path.basename(pos))
-    msg.src =
-      'data:' +
-      (cmd === 'audio' ? 'audio/wav' : 'image/' + (ext === 'jpg' ? 'jpeg' : ext)) +
-      ';base64,' +
-      (await fs.readFile(pos)).toString('base64')
+    if (cmd === 'audio' && ext !== 'wav') msg.mediaPath = path.resolve(pos)
+    else
+      msg.src =
+        'data:' +
+        (cmd === 'audio' ? 'audio/wav' : 'image/' + (ext === 'jpg' ? 'jpeg' : ext)) +
+        ';base64,' +
+        (await fs.readFile(pos)).toString('base64')
     if (cmd === 'image') {
       msg.sheet = {
         cols: number('cols') ?? number('columns'),

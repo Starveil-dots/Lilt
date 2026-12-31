@@ -261,6 +261,7 @@ export function ReviewInspector({
                     <small>
                       {item.layer}
                       {item.part ? ' → ' + item.part : ''}
+                      {item.sprite ? ' · ' + item.sprite.name + ' #' + item.sprite.tile : ''}
                       {item.glyph !== undefined ? ' · 第 ' + (item.glyph + 1) + ' 字' : ''}
                       {item.within ? ' · 组内 ' + item.within : ''}
                     </small>

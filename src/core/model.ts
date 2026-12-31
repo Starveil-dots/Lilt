@@ -29,10 +29,17 @@ import {
 import { checkRelations, scaleMotion } from './production/relations'
 import { productionSpec } from './production/data'
 import { expandWindows } from './ink/panel-archive'
+import { sheetAssets } from './ink/sprite'
 export * from './base'
 export const projectSpec = z
   .object({
-    version: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
+    version: z.union([
+      z.literal(1),
+      z.literal(2),
+      z.literal(3),
+      z.literal(4),
+      z.literal(5).transform(() => 4 as const),
+    ]),
     production: productionSpec.optional(),
     windowArt: z.array(z.string()).optional(),
     name: z.string().min(1),
@@ -237,7 +244,7 @@ export function lookup(l: Layer, pinId: string | undefined, k: Channel): Track {
 export function generatedCells(l: Layer, p: Project) {
   const a = l.live
   if (a?.part) return p.layers.find((s) => s.id === a.part?.owner)?.live?.program?.enabled !== false
-  return !!(a?.cards?.length || a?.text || a?.cord?.enabled || a?.program?.enabled)
+  return !!(a?.cards?.length || a?.text || a?.cord?.enabled || a?.program?.enabled || a?.media || a?.panel)
 }
 export function activeCell(l: Layer, t: number) {
   let lo = 0,
@@ -261,8 +268,11 @@ export function insertCell(l: Layer, t: number, duplicate = false) {
   return cel
 }
 export function pruneAssets(p: Project) {
+  const used = new Set<string>()
+  for (const clip of [p, ...(p.clips ?? [])])
+    for (const layer of clip.layers) for (const asset of sheetAssets(layer)) used.add(asset)
   for (const key of Object.keys(p.assets))
-    if (![p, ...(p.clips ?? [])].some((clip) => clip.layers.some((l) => l.image?.asset === key))) {
+    if (!used.has(key)) {
       delete p.assets[key]
       if (p.tileNames) delete p.tileNames[key]
     }
@@ -296,10 +306,18 @@ export function scaleTime(p: Project, frames: number) {
     l.cells.forEach(scale)
     info?.clipKeys?.forEach(scale)
     const pane = info?.panel
+    if (info?.media) {
+      const v = info.media
+      v.start *= ratio
+      if (v.to !== undefined) v.to *= ratio
+      if (v.timeKeys?.length) for (const k of v.timeKeys) k.frame *= ratio
+      else v.speed /= ratio
+    }
     if (pane?.clock === 'action') {
       pane.from *= ratio
       if (pane.to !== undefined) pane.to *= ratio
-      for (const k of [...pane.camera, ...pane.timeKeys, ...(pane.paper?.keys ?? [])]) k.frame *= ratio
+      for (const k of [...pane.camera, ...pane.timeKeys, ...(pane.paper?.keys ?? []), ...(pane.quad ?? [])])
+        k.frame *= ratio
     }
     // A program's own frame tests are not retimed. A previous permission
     // to skip work outside the original appearance window is no longer safe.

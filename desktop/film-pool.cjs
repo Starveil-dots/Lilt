@@ -2,7 +2,7 @@ const { BrowserWindow } = require('electron')
 const path = require('node:path')
 const size = 2 * 1024 * 1024
 class FilmHelper {
-  constructor(cache) {
+  constructor(cache, footage) {
     const win = (this.win = new BrowserWindow({
       show: false,
       skipTaskbar: true,
@@ -17,6 +17,12 @@ class FilmHelper {
       },
     }))
     const web = win.webContents
+    this.footage = footage
+    web.ipc.handle('film:material', (e, token, index) => {
+      if (e.senderFrame !== web.mainFrame || !this.job?.tokens?.has(token))
+        throw Error('该素材不属于当前渲染任务')
+      return footage.frame(token, index, web.id)
+    })
     web.setAudioMuted(true)
     web.setWindowOpenHandler(() => ({ action: 'deny' }))
     web.on('will-navigate', (e) => e.preventDefault())
@@ -60,7 +66,15 @@ class FilmHelper {
     const count = Math.ceil(text.length / size)
     try {
       const result = await new Promise((resolve, reject) => {
-        this.job = { text, count, resolve, reject, write, progress }
+        this.job = {
+          text,
+          count,
+          resolve,
+          reject,
+          write,
+          progress,
+          tokens: new Set(meta.feeds?.map((x) => x.token)),
+        }
         this.win.webContents.send('film:job', meta, count)
       })
       return { pid, ...result }
@@ -69,6 +83,7 @@ class FilmHelper {
     }
   }
   close() {
+    if (!this.win.isDestroyed()) this.footage?.releaseLane(this.win.webContents.id)
     if (!this.win.isDestroyed()) this.win.destroy()
   }
 }

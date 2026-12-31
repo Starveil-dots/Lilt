@@ -2,7 +2,8 @@ import { useRef, useState } from 'react'
 import { Columns2, Copy, Diamond, FileInput, Layers, Plus, Trash2 } from 'lucide-react'
 import { type Project, fmt, uid } from '../../core/model'
 import { actions, clipProject } from '../../core/clips'
-import { type Panel, type PanelInput, panelReading } from '../../core/ink/panel-data'
+import { Footage } from './Footage'
+import { type Panel, type PanelInput, panelReading, rectCorners, type Quad } from '../../core/ink/panel-data'
 import { readProjectFile } from '../../core/project-file'
 import { readStored } from '../../core/production/references'
 import { shotFrame } from '../../core/production/cuts'
@@ -210,7 +211,15 @@ function Controls({ v, layer, update }: { v: Panel; layer: string; update: (cmd:
   const film = v.clock === 'film'
   const sourceTime = shotFrame(view, time)
   const frame = Math.round(film ? sourceTime.filmTime : sourceTime.t)
-  const { f, turn, curl, camera } = panelReading(v, frame, film ? view.fps : p.fps)
+  const { f, turn, curl, camera, quad } = panelReading(v, frame, film ? view.fps : p.fps)
+  const cornerKey = v.quad?.find((k) => k.frame === frame)
+  const putQuad = (points: Quad, ease = cornerKey?.ease) =>
+    update({ quad: upsert(v.quad ?? [], { frame, points, ease }) })
+  const revise = (i: number, j: number, n: number) => {
+    const points = structuredClone(quad!)
+    points[i][j] = n
+    putQuad(points)
+  }
   const { source } = v
   const t = v.timeKeys.find((k) => k.frame === frame)
   const cam = v.camera.find((k) => k.frame === frame)
@@ -373,9 +382,74 @@ function Controls({ v, layer, update }: { v: Panel; layer: string; update: (cmd:
         </label>
       </Section>
       <Section
+        title="四角透视"
+        actions={
+          <Btn
+            active={!!v.quad}
+            disabled={!!v.paper}
+            onClick={() => (v.quad ? update({ quad: null }) : putQuad(rectCorners(v.rect)))}
+          >
+            {v.quad ? '关闭透视' : '启用透视'}
+          </Btn>
+        }
+      >
+        {v.paper && <small>先关闭双面翻页，再设置四角。</small>}
+        {quad && v.quad && (
+          <>
+            <small>在画面上拖角即可写键，坐标为分窗层的局部像素。</small>
+            {['左上', '右上', '右下', '左下'].map((name, i) => (
+              <div className="pair" key={name}>
+                <Num
+                  prefix={name + ' X'}
+                  label={'透视' + name + ' X'}
+                  value={quad[i][0]}
+                  onChange={(x) => revise(i, 0, x)}
+                />
+                <Num
+                  prefix="Y"
+                  label={'透视' + name + ' Y'}
+                  value={quad[i][1]}
+                  onChange={(y) => revise(i, 1, y)}
+                />
+              </div>
+            ))}
+            <div className="pair">
+              <Btn className="accentGhost" onClick={() => putQuad(quad)}>
+                <Diamond />
+                写入四角键
+              </Btn>
+              <Btn className="secondary" onClick={() => putQuad(rectCorners(v.rect))}>
+                此帧还原矩形
+              </Btn>
+            </div>
+            {cornerKey && (
+              <Field title="到下一键">
+                <Select
+                  label="四角插值"
+                  value={cornerKey.ease ?? 'linear'}
+                  options={[
+                    ['linear', '线性'],
+                    ['smooth', '平滑'],
+                    ['hold', '保持'],
+                  ]}
+                  onChange={(ease) => putQuad(quad, ease)}
+                />
+              </Field>
+            )}
+            {keys(v.quad, (n) =>
+              update({ quad: v.quad!.length === 1 ? null : v.quad!.filter((k) => k.frame !== n) }),
+            )}
+          </>
+        )}
+      </Section>
+      <Section
         title="双面翻页"
         actions={
-          <Btn active={!!v.paper} onClick={() => (v.paper ? update({ paper: null }) : setPaper(0, 0))}>
+          <Btn
+            active={!!v.paper}
+            disabled={!!v.quad}
+            onClick={() => (v.paper ? update({ paper: null }) : setPaper(0, 0))}
+          >
             {v.paper ? '关闭翻页' : '启用'}
           </Btn>
         }
@@ -496,6 +570,11 @@ function Controls({ v, layer, update }: { v: Panel; layer: string; update: (cmd:
 }
 
 export function Panels() {
+  const { p, active } = useDesk()
+  const [plates, choose] = useState(() => !!p.layers.find((l) => l.id === active)?.live?.media)
+  return plates ? <Footage back={() => choose(false)} /> : <Windows plates={() => choose(true)} />
+}
+function Windows({ plates }: { plates: () => void }) {
   const { p, view, scope, show, time, active, pick, playing, pause } = useDesk()
   const rows = p.layers.filter((l) => l.live?.panel)
   const [selected, setSelected] = useState(rows.find((l) => l.id === active)?.id ?? rows[0]?.id ?? '')
@@ -506,6 +585,11 @@ export function Panels() {
   const current = rows.find((l) => l.id === selected)
   const v = current?.live?.panel
   const rect = drag ?? v?.rect ?? area
+  const [corners, preview] = useState<Quad>()
+  const at = shotFrame(view, time)
+  const now = Math.round(v?.clock === 'film' ? at.filmTime : at.t)
+  const shape = v?.quad && panelReading(v, now, v.clock === 'film' ? view.fps : p.fps).quad
+  const quad = corners ?? shape
   const update = (cmd: Change) => {
     pause()
     if (current) dispatch({ op: 'panel', layer: current.id, ...cmd })
@@ -548,7 +632,20 @@ export function Panels() {
     ctx.lineWidth = 1.5 * k
     ctx.strokeStyle = '#8de8ca'
     ctx.setLineDash([7 * k, 5 * k])
-    ctx.strokeRect(rect.x, rect.y, rect.w, rect.h)
+    if (quad) {
+      ctx.beginPath()
+      quad.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)))
+      ctx.closePath()
+      ctx.stroke()
+      ctx.setLineDash([])
+      for (const [x, y] of quad) {
+        ctx.beginPath()
+        ctx.fillStyle = '#11282d'
+        ctx.arc(x, y, 5 * k, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.stroke()
+      }
+    } else ctx.strokeRect(rect.x, rect.y, rect.w, rect.h)
     if (v?.paper) {
       ctx.fillStyle = '#fff'
       ctx.beginPath()
@@ -558,12 +655,28 @@ export function Panels() {
   }
   const gesture: Gesture = (a, b, phase) => {
     if (phase === 'cancel') {
+      preview(undefined)
       outline(undefined)
       return
     }
     const m = inverse(stage()),
       u = point(m, a.x, a.y),
       q = point(m, b.x, b.y)
+    if (shape && v?.quad) {
+      const d = shape.map(([x, y]) => Math.hypot(x - u.x, y - u.y))
+      const i = d.indexOf(Math.min(...d))
+      const next = structuredClone(shape)
+      next[i] = [q.x, q.y]
+      if (phase === 'move') preview(next)
+      else if (phase === 'end') {
+        preview(undefined)
+        if (Math.hypot(a.x - b.x, a.y - b.y) > 0.01)
+          update({
+            quad: upsert(v.quad, { frame: now, points: next, ease: v.quad.find((k) => k.frame === now)?.ease }),
+          })
+      }
+      return
+    }
     const r = { x: Math.min(u.x, q.x), y: Math.min(u.y, q.y), w: Math.abs(u.x - q.x), h: Math.abs(u.y - q.y) }
     if (phase === 'end') {
       outline(undefined)
@@ -587,6 +700,16 @@ export function Panels() {
               同源另开
             </Btn>
           )}
+          <Btn
+            onClick={() => {
+              pause()
+              show({}, at.t)
+              plates()
+            }}
+          >
+            <FileInput />
+            素材片段
+          </Btn>
           <span className="grow" />
           {!!p.production?.shots.length && (
             <Btn active={!!scope.film} onClick={() => show(scope.film ? {} : { film: true }, time)}>
@@ -598,7 +721,7 @@ export function Panels() {
       tools={
         <>
           {!v && <Source key={base} shared={base} busy={busy} submit={add} />}
-          <Bounds rect={rect} change={change} />
+          {!v?.quad && <Bounds rect={rect} change={change} />}
           {v && <Controls key={selected} v={v} layer={selected} update={update} />}
         </>
       }
@@ -638,7 +761,15 @@ export function Panels() {
                   {fmt(w.rect.w, 1)} × {fmt(w.rect.h, 1)}
                 </span>
                 <span>
-                  {w.paper ? '翻页' : w.timeKeys.length === 1 ? '定格' : w.timeKeys.length ? '变速' : '原速'}
+                  {w.quad
+                    ? '透视'
+                    : w.paper
+                      ? '翻页'
+                      : w.timeKeys.length === 1
+                        ? '定格'
+                        : w.timeKeys.length
+                          ? '变速'
+                          : '原速'}
                 </span>
               </button>
             )

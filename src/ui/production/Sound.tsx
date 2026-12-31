@@ -11,11 +11,13 @@ import {
   dialogueSamples,
 } from '../../core/production/audio'
 import { type SoundClip, type Lane } from '../../core/production/data'
-import { wavFile } from '../../core/audio'
+import { wavFile, soundAccept } from '../../core/audio'
 import { importSound, lips, dispatch } from '../../production'
 import { get, notify, problem } from '../../studio'
 import { Btn, Num, Select } from '../parts'
 import { Field, LayerChoice, Layout, Section, useDesk } from './Workspace'
+import { gainAt, volumeSampler } from '../../core/production/gain'
+import { VolumeKeys } from './VolumeKeys'
 import { VoiceTrack } from './VoiceTrack'
 
 const trackList = Object.entries(lanes) as [Lane, string][]
@@ -33,20 +35,32 @@ function Peaks({ p, item }: { p: Project; item: SoundClip }) {
           width = (item.duration * buf.sampleRate) / el.width
         c.clearRect(0, 0, el.width, el.height)
         c.fillStyle = { dialogue: '#90e3c8', sfx: '#ffbd95', music: '#c9bdff' }[item.lane]
+        const span = item.duration * (item.clip === '@film' ? (p.production?.filmFps ?? p.fps) : p.fps)
+        const volume = item.gainKeys?.length ? volumeSampler(item.gainKeys) : () => item.gain
         for (let i = 0; i < el.width; i++) {
           let m = 0
           for (let n = 0; n < width; n += Math.max(1, Math.floor(width / 65)))
             m = Math.max(m, Math.abs(data[Math.floor(start + i * width + n)] ?? 0))
-          const at =
-            (i / 640) * item.duration * (item.clip === '@film' ? (p.production?.filmFps ?? p.fps) : p.fps)
-          const end = (at * (640 - i)) / Math.max(1, i)
+          const at = (i / el.width) * span,
+            end = span - at
           const envelope = Math.min(
             1,
             item.fadeIn ? at / item.fadeIn : 1,
             item.fadeOut ? end / item.fadeOut : 1,
           )
-          const h = Math.max(0.5, Math.min(19, m * 24 * item.gain * envelope))
+          const h = Math.max(0.5, Math.min(19, m * 24 * volume(item.start + at) * envelope))
           c.fillRect(i, 20 - h, 1, h * 2)
+        }
+        if (item.gainKeys?.length) {
+          c.fillStyle = '#fff6cc'
+          for (const key of item.gainKeys) {
+            const x = (el.width * (key.t - item.start)) / span
+            c.beginPath()
+            c.moveTo(x - 6, 0)
+            c.lineTo(x + 6, 0)
+            c.lineTo(x, 10)
+            c.fill()
+          }
         }
       })
       .catch(problem)
@@ -280,7 +294,8 @@ export function SoundPage() {
             </div>
             <input
               type="file"
-              accept=".wav,audio/wav"
+              accept={soundAccept}
+              aria-label="选择分轨音频"
               hidden
               ref={input}
               onChange={(e) => {
@@ -291,7 +306,7 @@ export function SoundPage() {
             />
             <Btn className="secondary" disabled={busy} onClick={() => input.current?.click()}>
               <Plus />
-              {busy ? '正在解码…' : '从当前帧导入 WAV'}
+              {busy ? '正在解码…' : '从当前帧导入音频'}
             </Btn>
             {rows.length > 0 && (
               <Select
@@ -350,8 +365,14 @@ export function SoundPage() {
                   suffix="%"
                   min={0}
                   max={1600}
-                  value={item.gain * 100}
-                  onChange={(v) => patch({ gain: v / 100 })}
+                  value={gainAt(item, time) * 100}
+                  onChange={(v) => {
+                    const key = item.gainKeys?.find((k) => Math.abs(k.t - time) < 1e-6)
+                    patch({
+                      gain: v / 100,
+                      ...(item.gainKeys?.length ? { frame: key?.when ?? time, ease: key?.ease } : {}),
+                    })
+                  }}
                 />
               </div>
               <div className="pair">
@@ -402,6 +423,7 @@ export function SoundPage() {
                 ))}
             </Section>
           )}
+          {item && <VolumeKeys key={item.id} item={item} />}
           {!scope.film && item?.lane === 'dialogue' && (
             <VoiceTrack key={item.id} p={p} source={item} time={time} />
           )}
@@ -490,7 +512,7 @@ export function SoundPage() {
                   >
                     <Peaks p={p} item={a} />
                     <span>
-                      {a.name} · {fmt(a.gain * 100, 0)}%
+                      {a.name} · {fmt(gainAt(a, time) * 100, 0)}%
                     </span>
                   </button>
                 ))}

@@ -4,6 +4,51 @@ const variable = z.number()
 const ease = z.enum(['linear', 'smooth', 'hold']).optional()
 const key = { frame: variable.nonnegative(), ease }
 const box = z.strictObject({ x: variable, y: variable, w: variable.positive(), h: variable.positive() })
+const vertex = z.tuple([variable, variable])
+const corners = z.tuple([vertex, vertex, vertex, vertex])
+export type Quad = z.infer<typeof corners>
+const quadTrack = z.array(z.strictObject({ ...key, points: corners })).min(1)
+export function rectCorners({ x, y, w, h }: z.infer<typeof box>): Quad {
+  return [
+    [x, y],
+    [x + w, y],
+    [x + w, y + h],
+    [x, y + h],
+  ]
+}
+export function quadIsRect(q: Quad, box: z.infer<typeof panelSpec>['rect']) {
+  const pts = rectCorners(box)
+  return q.every(([x, y], i) => Math.abs(x - pts[i][0]) < 1e-8 && Math.abs(y - pts[i][1]) < 1e-8)
+}
+function cross(q: Quad, i: number) {
+  const a = q[i],
+    b = q[(i + 1) % 4],
+    c = q[(i + 2) % 4]
+  return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+}
+function blendQuad(a: Quad, b: Quad, mix: (a: number, b: number) => number): Quad {
+  return a.map(([x, y], i) => [mix(x, b[i][0]), mix(y, b[i][1])]) as Quad
+}
+// Each orientation determinant is quadratic in the interpolant. Also
+// inspect its interior minimum: convex endpoints alone don't prevent a fold.
+export function verifyCorners(track: z.infer<typeof quadTrack>) {
+  for (let j = 0; j < track.length; j++) {
+    const first = track[j],
+      a = first.points,
+      b = first.ease === 'hold' ? a : (track[j + 1]?.points ?? a)
+    const mid = blendQuad(a, b, (x, y) => (x + y) / 2)
+    for (let i = 0; i < 4; i++) {
+      const x = cross(a, i),
+        y = cross(mid, i),
+        z = cross(b, i)
+      const u = 2 * (x + z - 2 * y),
+        v = z - x - u
+      const t = u > 0 ? -v / (2 * u) : 0
+      if (!Number.isFinite(x) || x <= 1e-8 || (t > 0 && t < 1 && x + t * (v + u * t) <= 1e-8))
+        throw Error('分窗四角不可交叉、折叠或退化；请按左上、右上、右下、左下顺序设置')
+    }
+  }
+}
 const times = z.array(z.strictObject({ ...key, source: variable.nonnegative() }))
 const camera = z.array(
   z.strictObject({
@@ -58,6 +103,7 @@ export const panelSpec = z.object({
   from: variable.nonnegative(),
   to: variable.positive().optional(),
   paper: paper.optional(),
+  quad: quadTrack.optional(),
   background: z.boolean(),
 })
 export const panelEdits = {
@@ -71,6 +117,7 @@ export const panelEdits = {
   clip: pathData.nullable().optional(),
   background: z.boolean().optional(),
   paper: paper.nullable().optional(),
+  quad: z.union([quadTrack, corners]).nullable().optional(),
 }
 export type PanelInput = z.infer<typeof panelInput>
 export type Panel = z.infer<typeof panelSpec>
@@ -83,7 +130,9 @@ export function panelInfo(v: Panel) {
 
 export function verifyPanel(v: Panel) {
   if (v.from >= (v.to ?? Infinity)) throw Error('分窗区间无效')
-  for (const list of [v.timeKeys, v.camera, v.paper?.keys ?? []]) {
+  if (v.paper && v.quad) throw Error('双面翻页和四角透视不可同时启用')
+  if (v.quad) verifyCorners(v.quad)
+  for (const list of [v.timeKeys, v.camera, v.paper?.keys ?? [], v.quad ?? []]) {
     if (list.some((k, i) => i > 0 && k.frame <= list[i - 1].frame)) throw Error('分窗关键帧必须严格递增')
   }
   for (const key of v.timeKeys) {
@@ -116,10 +165,12 @@ export function panelReading(v: Panel, time: number, fps: number) {
     y = cam ? cam.mix(cam.a.y, cam.b.y) : (source ?? v.source).height / 2
   const zoom = cam ? cam.mix(cam.a.zoom, cam.b.zoom) : 100
   const rotation = cam ? cam.mix(cam.a.rotation, cam.b.rotation) : 0
-  return { source, f, front, turn, curl, camera: { x, y, zoom, rotation } }
+  const mapping = v.quad && pair(v.quad)
+  const quad = mapping && blendQuad(mapping.a.points, mapping.b.points, mapping.mix)
+  return { source, f, front, turn, curl, quad, camera: { x, y, zoom, rotation } }
 }
 export function panelPose(v: Panel, time: number, fps: number) {
-  const { source, f, front, turn, curl, camera } = panelReading(v, time, fps)
+  const { source, f, front, turn, curl, camera, quad } = panelReading(v, time, fps)
   if (!source || time < v.from || (v.to !== undefined && time >= v.to) || Math.abs(Math.abs(turn) - 0.5) < 1e-8)
     return
   const { width: w, height: h } = source
@@ -143,5 +194,5 @@ export function panelPose(v: Panel, time: number, fps: number) {
     r.x + r.w / 2 - a * x - c * y,
     r.y + r.h / 2 - b * x - d * y,
   ]
-  return { source, at, matrix, turn, curl, front }
+  return { source, at, matrix, turn, curl, front, quad: quad && !quadIsRect(quad, r) ? quad : undefined }
 }

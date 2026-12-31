@@ -181,7 +181,13 @@ export async function importMotion(
     const key = layers.get(id)
     if (key) (b.tags ??= {})[key] = [...new Set([...(b.tags?.[key] ?? []), ...tags])]
   }
-  transferInk(dst, src, main.action.name, clips, layers)
+  transferInk(dst, src, main.action.name, clips, layers, (key) => {
+    const id = sheets.get(key) ?? uid()
+    sheets.set(key, id)
+    dst.assets[id] = sourceAssets[key]
+    if (names?.[key]) (dst.tileNames ??= {})[id] = names[key]
+    return id
+  })
   const needed = new Set([...sheets.values()])
   await prepare({
     ...dst,

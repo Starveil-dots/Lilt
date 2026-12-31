@@ -10,6 +10,8 @@ export type RemoteRequest = {
   ink?: unknown
   guard?: unknown
   contacts?: unknown
+  flash?: string
+  mediaPath?: string
   full?: boolean
   detail?: boolean
   flat?: boolean
@@ -77,6 +79,9 @@ export interface LiltAPI {
   ): Promise<{ text: string }>
   catalog(kind: string, options?: unknown, text?: string): Promise<unknown>
   movie(kind: string, options?: unknown, data?: string | Uint8Array): Promise<unknown>
+  media(kind: string, options: unknown): Promise<unknown>
+  footage(kind: 'open' | 'frame' | 'choose', options: unknown): Promise<unknown>
+  onMediaProgress(fn: (id: string, count: number, total: number) => void): () => void
   info(): Promise<{
     codex: boolean
     ffmpeg: boolean
@@ -142,6 +147,7 @@ export interface LiltAPI {
 declare global {
   interface Window {
     renderHelper?: {
+      material: (token: string, index: number) => Promise<unknown>
       cache: (op: string, id?: string, data?: string) => Promise<unknown>
       progress: (n: number) => void
       run(

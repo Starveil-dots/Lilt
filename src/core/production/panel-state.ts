@@ -5,6 +5,7 @@ import { preparePrograms } from '../ink/program'
 import type { Bitmap } from '../images'
 import type { Matrix } from '../motion'
 import { requireFrame } from './evaluate'
+import { offlineMedia } from './media-state'
 
 type Prepared = { project: Project; bitmaps: Map<string, Bitmap>; ready?: Promise<void> }
 const prepared = new WeakMap<PanelSource, Prepared>()
@@ -15,6 +16,7 @@ export type PanelFrame = {
   matrix: Matrix
   turn: number
   curl: number
+  quad?: import('../ink/panel-data').Quad
   bitmaps: Map<string, Bitmap>
   shown?: Set<string>
 }
@@ -75,6 +77,7 @@ export async function preparePanels(p: Project, decode: (id: string, src: string
     const item = read(source)
     return (item.ready ??= (async () => {
       await preparePrograms(item.project)
+      await offlineMedia(item.project)
       for (const [id, src] of Object.entries(item.project.assets)) {
         item.bitmaps.set(id, await decode(id, src))
       }
@@ -117,6 +120,7 @@ export function attachPanel(
     matrix,
     turn,
     curl,
+    quad: pose.quad,
     bitmaps,
     shown: source.layers ? new Set([...source.layers, '__lilt_captions']) : undefined,
   })

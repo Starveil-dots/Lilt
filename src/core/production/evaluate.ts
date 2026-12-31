@@ -15,6 +15,8 @@ import { skin, gridAt } from './rigmesh'
 import { beforeLens, afterLens } from './look'
 import { resolveMixer } from './mixer'
 import { attachPanel } from './panel-state'
+import { attachMedia } from './media-state'
+import { attachEffects, frameFilters } from './frame-fx'
 
 // The compositor works with a transient frame; no baking into authored tracks.
 // Raw, unmodified projects deliberately use the old fast path.
@@ -44,7 +46,9 @@ export function evaluate(source: Project, at: number): Frame {
   const result = compose(source, p, t, local, shot, undefined, undefined, filmTime)
   const caption = captionAt(source, result.p, at, result.t)
   if (caption) {
+    const post = frameFilters.get(result.p)
     result.p = { ...result.p, layers: [...result.p.layers, caption] }
+    if (post) frameFilters.set(result.p, post)
     evaluated.add(result.p)
   }
   if ((Object.isFrozen(source) || viewOf(source)) && !programErrors(result.p).length)
@@ -162,6 +166,7 @@ function compose(
     }
     for (const l of frame.layers) {
       if (l.live?.text) lettering(frame, l, times.get(l.id) ?? t, matrices)
+      if (l.live?.media) attachMedia(p, l, t)
       if (l.live?.panel) {
         attachPanel(l, l.live.panel, times.get(l.id) ?? t, p.fps, filmTime, source.fps)
       }
@@ -196,6 +201,8 @@ function compose(
     }
   afterLens(frame, matrices, t, effects, rig)
   if (grades.length) finishFrame(frame, grades, t)
+  if (effects.length || frame.layers.some((l) => l.live?.program?.images))
+    attachEffects(source, p, frame, t, local, shot, effects)
   evaluated.add(frame)
   return { p: frame, t }
 }

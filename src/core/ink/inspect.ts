@@ -3,9 +3,71 @@ import { point, transform, value } from '../motion'
 import { layerBy } from '../clips'
 import { paintResults, partFrames } from './stage'
 import { wires } from './cord'
-import { evaluate } from '../production/evaluate'
+import { evaluate, requireFrame } from '../production/evaluate'
+import { readyFrame, shotFrame } from '../production/cuts'
+import { clipID } from '../production/data'
+import { waitFrame } from '../png'
+import { writeTrails } from '../production/trail-table'
 import type { Query } from '../production/edit'
 export const inkTopics = ['drawings', 'anchors', 'cords', 'programs', 'performance', 'modules']
+function anchorsFor(l: Project['layers'][number], p: Project, t: number, full = false) {
+  const act = partFrames.get(l),
+    m = transform(l, p, t)
+  return Object.fromEntries(
+    [...(act?.points ?? [])].map(([name, n]) => [
+      name,
+      {
+        local: n.local,
+        world: n.world,
+        screen: point(m, n.local.x, n.local.y),
+        basis: act?.axes?.get(name),
+        curve: full ? act?.guides?.get(name) : act?.guides?.get(name)?.map((a) => a.length),
+      },
+    ]),
+  )
+}
+export async function anchorRange(
+  view: Project,
+  req: Query,
+  aborted?: () => boolean,
+  report?: (n: number, label: string, f: number, total: number) => void,
+) {
+  const range = req.from !== undefined || req.to !== undefined
+  if (range && req.time !== undefined) throw Error('接点按单帧 time 或区间 from / to 查询，不能混用')
+  const start = req.time ?? req.from ?? 0,
+    end = req.to ?? (range ? view.frames : start + 1)
+  if (
+    !Number.isSafeInteger(start) ||
+    !Number.isSafeInteger(end) ||
+    start < 0 ||
+    end > view.frames ||
+    start >= end
+  )
+    throw Error('接点区间需在 0 到 ' + view.frames + ' 之间，使用整数帧，结束帧不含')
+  const rows = []
+  let tick = performance.now()
+  for (let at = start; at < end; at++) {
+    if (aborted?.()) throw Error('接点查询已取消')
+    await readyFrame(view, at, true)
+    const raw = shotFrame(view, at),
+      f = requireFrame(view, at)
+    const items = req.layers ? req.layers.map((id) => layerBy(f.p, id)) : f.p.layers
+    const layers = items.flatMap((l) => {
+      if (req.id && l.id !== req.id) return []
+      const anchors = anchorsFor(l, f.p, f.t, !!req.full)
+      return Object.keys(anchors).length
+        ? [{ id: l.id, name: l.name, art: partFrames.get(l)?.art, anchors }]
+        : []
+    })
+    rows.push({ frame: at, sourceFrame: raw.t, shot: raw.shot?.id, action: clipID(raw.p), layers })
+    if (performance.now() - tick > 45 || at + 1 === end) {
+      report?.((at + 1 - start) / (end - start), '导出接点', at + 1 - start, end - start)
+      if (at + 1 < end) await waitFrame()
+      tick = performance.now()
+    }
+  }
+  return req.format === 'tsv' ? writeTrails(rows) : rows
+}
 export function readInk(p: Project, topic: string, req: Query, view = p, playhead = req.time ?? 0) {
   const all = p.production?.flat?.drawings ?? []
   if (topic === 'modules')
@@ -34,20 +96,8 @@ export function readInk(p: Project, topic: string, req: Query, view = p, playhea
   )
   const list = selected.map((l) => {
     const live = l.live!,
-      act = partFrames.get(l),
-      m = transform(l, q, at)
-    const anchors = Object.fromEntries(
-      [...(act?.points ?? [])].map(([k, n]) => [
-        k,
-        {
-          local: n.local,
-          world: n.world,
-          screen: point(m, n.local.x, n.local.y),
-          basis: act?.axes?.get(k),
-          curve: req.full ? act?.guides?.get(k) : act?.guides?.get(k)?.map((a) => a.length),
-        },
-      ]),
-    )
+      act = partFrames.get(l)
+    const anchors = anchorsFor(l, q, at, req.full)
     const prog = live.program
     const wire = wires.get(l)
     const stats = req.full
@@ -81,6 +131,7 @@ export function readInk(p: Project, topic: string, req: Query, view = p, playhea
         appearance: prog.appearance,
         override: prog.override,
         glyphs: prog.glyphs && (req.full ? prog.glyphs : { font: prog.glyphs.font, text: prog.glyphs.text }),
+        images: prog.images,
         inputs: prog.inputs,
         cards: prog.cards,
         code: req.full ? prog.code : undefined,

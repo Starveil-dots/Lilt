@@ -10,6 +10,7 @@ import { clipID, type Shot } from '../production/data'
 import { cameraAt, cameraPose, cameraRate } from '../production/cuts'
 import { mouthValues } from './live-inputs'
 import type { VectorPacket } from './machine'
+import { spriteBox, spriteTransform } from './sprite'
 
 type Start = Awaited<ReturnType<typeof import('./machine').startMachine>>
 type Machine = ReturnType<Start>
@@ -114,7 +115,15 @@ export function vectorSlot(p: Project, l: Layer, view?: unknown) {
     token: e,
     fixed: e.constant,
     // Only glyph-bearing packets need to refresh the per-character stroke map.
-    identity: () => cacheDescription([pr.glyphs ? 2 : 1, e.layer, pr, JSON.parse(e.fixed), e.code, e.sources]),
+    identity: () =>
+      cacheDescription([
+        pr.images ? 3 : pr.glyphs ? 2 : 1,
+        e.layer,
+        pr,
+        JSON.parse(e.fixed),
+        e.code,
+        e.sources,
+      ]),
     hot: (t: number) => !!cached(e, e.constant ? 'still' : input(p, e, t, {})),
     read: (at: number, raw: string) => {
       const { key, json, metrics } = JSON.parse(raw)
@@ -145,7 +154,7 @@ export function recipeOutput(r: Recipe) {
   const clipSets: Cut[][] = [],
     lookup = new Map<Shape['clips'], number>()
   const shapes = r.all.map((shape) => {
-    const { d, matrix, clips, ...style } = shape
+    const { d, matrix, clips, sprite, ...style } = shape
     let cut: number | undefined
     if (clips) {
       cut = lookup.get(clips)
@@ -155,7 +164,14 @@ export function recipeOutput(r: Recipe) {
         clipSets.push(clips.map((c) => ({ d: ref(c.d), m: c.matrix ?? identity, rule: c.rule ?? 'nonzero' })))
       }
     }
-    return { ...style, m: matrix ?? 0, d: ref(d), cut, section: sections.get(shape) }
+    return {
+      ...style,
+      m: matrix ?? 0,
+      d: ref(d),
+      cut,
+      section: sections.get(shape),
+      sprite: sprite && { name: sprite.name, tile: sprite.tile, motion: sprite.motion },
+    }
   })
   return JSON.stringify({ shapes, points: r.points, stats: r.stats, clipSets, added: [], extra })
 }
@@ -302,6 +318,7 @@ function compile(p: Project, l: Layer, pr: Program, actors: Layer[], prev?: Entr
     p.production?.filmFps,
   ]
   for (const actor of actors) revision.push(actor.live?.cards)
+  if (pr.images) revision.push(p.assets)
   if (pr.sequence && Object.keys(pr.inputs ?? {}).length) {
     revision.push(p.layers, p.production, view)
     for (const c of p.clips ?? []) revision.push(c.layers)
@@ -326,6 +343,7 @@ function compile(p: Project, l: Layer, pr: Program, actors: Layer[], prev?: Entr
   const usesVoice = /\bmouth\b/.test(pr.code) || /\bmouth\b/.test(modules)
   const usesCamera = /\bcamera\b/.test(pr.code) || /\bcamera\b/.test(modules)
   if (usesVoice || (pr.sequence && Object.keys(pr.inputs ?? {}).length)) sources.push(p.production?.voices)
+  if (pr.images) for (const im of Object.values(pr.images)) sources.push(p.assets[im.asset])
   if (usesCamera || (pr.sequence && Object.keys(pr.inputs ?? {}).length))
     sources.push(cameraAt(p, shot), shot?.from, shot?.to, shot?.reverse, shot?.speed, cameraRate(p, shot))
   const normal = sx === 1 && sy === 1 ? undefined : resizer(1 / sx, 1 / sy)
@@ -349,6 +367,7 @@ function compile(p: Project, l: Layer, pr: Program, actors: Layer[], prev?: Entr
     moduleLines,
     override: pr.override,
     glyphs: pr.glyphs?.outlines,
+    imageNames: pr.images && Object.keys(pr.images),
     art,
     cards,
     width: p.width / sx,
@@ -399,14 +418,30 @@ function matrix(m: unknown): Matrix | undefined {
 }
 type Cut = { d: string | number; m: Matrix; rule: 'nonzero' | 'evenodd' }
 type Out = Omit<Shape, 'd'> & {
+  stamp?: number
   d: string | number
   section?: string
   cut?: number
   m: Matrix | 0
 }
 const allowed = /^[Mm][MmAaCcHhLlQqSsTtVvZz0-9Ee+.,\s-]*$/
+// A long animated contour can contain millions of decimal characters.
+// Test the same alphabet in a single pass. Non-ASCII input (including
+// Unicode whitespace) follows exactly the original grammar.
+const allowedByte = Uint8Array.from({ length: 128 }, (_, i) =>
+  Number(allowed.test('M' + String.fromCharCode(i))),
+)
+function validPath(d: string) {
+  if (d[0] !== 'M' && d[0] !== 'm') return false
+  for (let i = 1; i < d.length; i++) {
+    const code = d.charCodeAt(i)
+    if (code > 127) return allowed.test(d)
+    if (!allowedByte[code]) return false
+  }
+  return true
+}
 function path(d: unknown): string {
-  if (typeof d !== 'string' || !allowed.test(d)) throw Error('无效的路径或非数值坐标')
+  if (typeof d !== 'string' || !validPath(d)) throw Error('无效的路径或非数值坐标')
   return d
 }
 const ink = (v: string) => (/^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(v) ? v : colorSpec.parse(v))
@@ -422,6 +457,11 @@ function strokes(tape: Float64Array) {
   for (let i = 0; i < tape.length; ) {
     const key = -1 - i
     const count = tape[i++]
+    if (count === -1) {
+      if (i + 11 > tape.length) throw Error('贴图指令不完整')
+      i += 11
+      continue
+    }
     const end = i + count
     if (!Number.isSafeInteger(count) || count <= 0 || end > tape.length) throw Error('画笔线段长度无效')
     let d = ''
@@ -446,7 +486,7 @@ function convert(
   const raw = JSON.parse(json) as {
     points: Recipe['points']
     stats: Record<string, unknown>
-    shapes: Out[]
+    shapes: (Out | number)[]
     added: string[]
     extra?: string[]
     reset: boolean
@@ -486,7 +526,54 @@ function convert(
       }
     })
   })
+  const bank = e.program.images
+  const names = bank && Object.keys(bank)
   for (const item of raw.shapes) {
+    if (typeof item === 'number' || item.stamp !== undefined) {
+      const i = typeof item === 'number' ? item : item.stamp!
+      if (
+        !names ||
+        !bank ||
+        !tape ||
+        !Number.isSafeInteger(i) ||
+        i < 0 ||
+        i + 12 > tape.length ||
+        tape[i] !== -1
+      )
+        throw Error('贴图指令无效')
+      for (let j = i + 1; j < i + 12; j++) if (!Number.isFinite(tape[j])) throw Error('贴图坐标无效')
+      const name = names[tape[i + 1]],
+        im = name && bank[name]
+      if (!im) throw Error('贴图没有绑定')
+      const tile = tape[i + 8] === -1 ? (im.tile ?? 0) : tape[i + 8],
+        mode = tape[i + 9]
+      if (!Number.isSafeInteger(tile) || tile < 0 || tile >= im.rows * im.cols)
+        throw Error('贴图 ' + name + ' 的 tile 超界：' + tile)
+      const outer = typeof item === 'number' || !item.m ? undefined : matrix(item.m)
+      let m = spriteTransform(tape[i + 2], tape[i + 3], tape[i + 4], tape[i + 5], tape[i + 6])
+      const mat = outer && mOut ? mul(mOut, outer) : (outer ?? mOut)
+      if (mat) m = mul(mat, m)
+      const s: Shape = { d: spriteBox(im), sprite: { name, image: im, tile }, matrix: m }
+      const dx = tape[i + 10],
+        dy = tape[i + 11]
+      if (dx || dy) s.sprite!.motion = mat ? [dx * mat[0] + dy * mat[2], dx * mat[1] + dy * mat[3]] : [dx, dy]
+      if (tape[i + 7] !== 1) s.alpha = opacity(tape[i + 7])
+      if (mode === 1) s.blend = 'multiply'
+      else if (mode === 2) s.blend = 'screen'
+      else if (mode === 3) s.blend = 'lighter'
+      else if (mode === 4) s.erase = true
+      else if (mode !== 0) throw Error('贴图混合模式无效')
+      if (typeof item !== 'number') {
+        if (item.cut !== undefined) {
+          if (!Number.isSafeInteger(item.cut) || !clips[item.cut]) throw Error('未定义的裁切组')
+          s.clips = clips[item.cut]
+        }
+        if (item.section) (parts[String(item.section)] ??= []).push(s)
+        else paths.push(s)
+      } else paths.push(s)
+      all.push(s)
+      continue
+    }
     const d = resolve(item.d)
     // The VM only emits declarative data. Copy permitted style fields and
     // keep affine transforms for the canvas, without reparsing every curve.
@@ -517,11 +604,21 @@ function convert(
     if (item.fillAlpha !== undefined) s.fillAlpha = opacity(item.fillAlpha)
     if (item.strokeAlpha !== undefined) s.strokeAlpha = opacity(item.strokeAlpha)
     if (item.gradient) s.gradient = shapeSpec.parse({ d: 'M0 0', gradient: item.gradient }).gradient
-    if (!s.fill && !s.stroke && !s.gradient) throw Error('图形缺少颜色')
+    if (item.sprite) {
+      const { name, tile, motion } = item.sprite
+      const image = bank && Object.hasOwn(bank, name) && bank[name]
+      if (!image || !Number.isSafeInteger(tile) || tile < 0 || tile >= image.rows * image.cols)
+        throw Error('缓存贴图无效：' + name)
+      if (motion && (!Array.isArray(motion) || motion.length !== 2 || !motion.every(Number.isFinite)))
+        throw Error('贴图位移无效')
+      s.sprite = { image, name, tile, motion }
+    }
+    if (!s.fill && !s.stroke && !s.gradient && !s.sprite) throw Error('图形缺少颜色')
     if (item.rule === 'evenodd') s.rule = 'evenodd'
     if (item.erase) s.erase = true
     if (item.blend !== undefined) {
-      if (s.erase || (item.blend !== 'multiply' && item.blend !== 'screen')) throw Error('画笔混合模式无效')
+      if (s.erase || (item.blend !== 'multiply' && item.blend !== 'screen' && item.blend !== 'lighter'))
+        throw Error('画笔混合模式无效')
       s.blend = item.blend
     }
     const m = item.m === 0 ? undefined : matrix(item.m)
@@ -698,6 +795,66 @@ function acquire(p: Project, l: Layer, program: Program, view?: unknown) {
   return e
 }
 export type SequenceScript = { code: string; modules: string; fixed: string; inputs: (string | null)[] }
+
+// Export runs independent pen programs ahead of the compositor. A feed has
+// its own VM dictionary, but enters the ordinary LRU only at consumption.
+// It cannot advance a sequence, touch an input graph, or evict a frame that
+// the compositor has not used yet.
+export function exportFeed(p: Project, l: Layer, frames: number[], onDisk: (t: number) => boolean) {
+  const program = l.live?.program
+  if (!program?.enabled || program.sequence || program.static || Object.keys(program.inputs ?? {}).length)
+    return
+  const e = pool.get(program)
+  if (!e || e.pending || e.constant || e.layer !== l.id || e.cost === undefined) return
+  // A short first exposure can be blank while the rest is dense.
+  // In a complex scene retain one lane for those large scripts too.
+  const estimated = Math.max(e.cost, program.code.length >= 32768 ? 8 : 0)
+  if (estimated < (program.images ? 2 : 5)) return
+  // once() may legitimately keep a large user-owned stencil in the
+  // original VM. Do not rebuild such mutable state in another interpreter.
+  if (/\b(once|globalThis)\b/.test(program.code) || /\b(once|globalThis)\b/.test(e.code)) return
+  const seen = new Set<string>()
+  const requests: { at: number; data: string; index: number }[] = []
+  for (let i = 0; i < frames.length; i++) {
+    const at = samplingTime(p, l, frames[i])
+    if (onDisk(at) || skipProgram(p, l, at)) continue
+    const data = input(p, e, at, {})
+    if (e.frames.has(data) || seen.has(data)) continue
+    seen.add(data)
+    requests.push({ at, data, index: i })
+  }
+  const cost = estimated * requests.length
+  if (requests.length < 4 || cost < (program.images ? 130 : 250)) return
+  const valid = () => pool.get(program) === e && !e.pending
+  return {
+    layer: l.name,
+    id: l.id,
+    cost,
+    valid,
+    build(part: number, total: number) {
+      const batch = requests.filter((_, i) => i % total === part)
+      const dictionary = { program, refs: [] as string[] }
+      const script: SequenceScript = {
+        code: program.code,
+        modules: e.code,
+        fixed: e.fixed,
+        inputs: batch.map((r) => r.data),
+      }
+      return {
+        script,
+        indices: batch.map((r) => r.index),
+        commit(i: number, packet: VectorPacket) {
+          if (!valid()) return false
+          const { at, data } = batch[i]
+          const result = convert(packet, dictionary)
+          e.cost = packet.ms ?? e.cost
+          remember(e, at, data, result)
+          return true
+        },
+      }
+    },
+  }
+}
 
 // A paused preview may already own the only up-to-date sequential VM.
 // Let preflight consume its remaining packets, instead of replaying history.

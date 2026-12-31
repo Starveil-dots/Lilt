@@ -1,6 +1,7 @@
 // A render helper has no project-file, catalog, shell, AI or clipboard API.
 const { contextBridge, ipcRenderer } = require('electron')
 contextBridge.exposeInMainWorld('renderHelper', {
+  material: (token, index) => ipcRenderer.invoke('film:material', token, index),
   cache: (op, id, text) => ipcRenderer.invoke('film:cache', op, id, text),
   progress: (n) => ipcRenderer.send('film:progress', n),
   run: (fn) => {

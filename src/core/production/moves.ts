@@ -194,15 +194,14 @@ function stamp(p: Project, c: Stamp) {
   if (!n) throw Error('找不到同名部件或骨骼，请先配对')
   return n
 }
+import { mapSheets } from '../ink/sprite'
 function isolate(p: Project, source: Project) {
   const b = book(p),
     id = uid(),
     old = clipID(source),
     src = current(source)
   const aliases = new Map<string, string>()
-  const layers = src.layers.map((l) => {
-    if (!l.image) return { ...l }
-    const original = l.image.asset
+  const rename = (original: string) => {
     if (!aliases.has(original)) {
       const key = uid()
       aliases.set(original, key)
@@ -211,8 +210,11 @@ function isolate(p: Project, source: Project) {
       if (labels) (p.tileNames ??= {})[key] = labels.slice()
       aliasImage(original, key)
     }
-    return { ...l, image: { ...l.image, asset: aliases.get(original)! } }
-  })
+    return aliases.get(original)!
+  }
+  const layers = src.layers.map((l) =>
+    mapSheets(l.image ? { ...l, image: { ...l.image, asset: rename(l.image.asset) } } : { ...l }, rename),
+  )
   const extra = actions(p)
   const label = src.action.name + ' · 独立 ' + (extra.length + 1)
   ;(p.clips ??= []).push({

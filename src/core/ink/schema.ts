@@ -1,5 +1,7 @@
 import { z } from 'zod'
 import { panelSpec } from './panel-data'
+import { materialSpec } from './media-data'
+import { spriteSheet } from './sprite'
 import { shapeSpec, trackSpec, idSpec, cueSpec, colorSpec, pathData, fraction, easing } from '../primitives'
 
 export const tag = z.string().trim().min(1).max(160)
@@ -108,6 +110,7 @@ export const appearanceSpec = z
   )
 export const programSpec = z.object({
   ...brushOptions,
+  images: z.record(tag, spriteSheet).optional(),
   appearance: appearanceSpec.optional(),
   glyphs: glyphBank.optional(),
   outputScale: z.tuple([z.number().positive(), z.number().positive()]).optional(),
@@ -230,6 +233,7 @@ export const cropKeySpec = z.object({ ...instant, path: pathData.nullable(), eas
 export type CropKey = z.infer<typeof cropKeySpec>
 export const liveSpec = z.object({
   panel: panelSpec.optional(),
+  media: materialSpec.optional(),
   part: z.object({ owner: idSpec, name: tag }).optional(),
   points: anchorsSpec.optional(),
   cards: z.array(poseCel).optional(),

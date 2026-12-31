@@ -29,32 +29,44 @@ async function renderer() {
     adapter: info.auxAttributes?.glRenderer ?? info.gpuDevice?.find((d) => d.active)?.deviceString ?? 'GPU',
   }
 }
-let tested
-async function nvenc() {
-  if (!tested)
-    tested = run(
-      ffmpeg,
-      [
-        '-v',
-        'error',
-        '-f',
-        'lavfi',
-        '-i',
-        'color=s=320x240:r=24',
-        '-frames:v',
-        '2',
-        '-c:v',
-        'h264_nvenc',
-        '-f',
-        'null',
-        '-',
-      ],
-      { windowsHide: true, timeout: 12000 },
-    ).then(
-      () => true,
-      () => false,
+const tested = new Map()
+async function nvenc(size) {
+  // The encoder can accept the default test picture but reject small
+  // sprites or very large plates. Probe only unusual sizes individually.
+  const w = size?.w ?? 320,
+    h = size?.h ?? 240
+  if (!Number.isSafeInteger(w) || !Number.isSafeInteger(h) || w < 2 || h < 2 || w > 4096 || h > 4096)
+    return false
+  const key = w + 'x' + h
+  if (!tested.has(key)) {
+    if (tested.size > 32) tested.delete(tested.keys().next().value)
+    tested.set(
+      key,
+      run(
+        ffmpeg,
+        [
+          '-v',
+          'error',
+          '-f',
+          'lavfi',
+          '-i',
+          'color=s=' + key + ':r=24',
+          '-frames:v',
+          '2',
+          '-c:v',
+          'h264_nvenc',
+          '-f',
+          'null',
+          '-',
+        ],
+        { windowsHide: true, timeout: 12000 },
+      ).then(
+        () => true,
+        () => false,
+      ),
     )
-  return tested
+  }
+  return tested.get(key)
 }
 const { randomUUID } = require('node:crypto')
 const { RenderCache } = require('./render-cache.cjs')
@@ -74,7 +86,8 @@ function dimensions({ fps, frames, kind }) {
     throw Error('镜头编码参数无效')
 }
 class Movie {
-  constructor(profile, progress) {
+  constructor(profile, progress, footage) {
+    this.footage = footage
     this.progress = progress
     this.cache = new RenderCache(profile)
     this.history = new ShotHistory(this.cache)
@@ -136,7 +149,7 @@ class Movie {
   async helper({ slot, key, meta }, text) {
     if (!Number.isInteger(slot) || slot < 1 || slot > 7 || !this.reserved.has(key) || typeof text !== 'string')
       throw Error('无效渲染任务')
-    if (!this.helpers.has(slot)) this.helpers.set(slot, new FilmHelper(this.cache))
+    if (!this.helpers.has(slot)) this.helpers.set(slot, new FilmHelper(this.cache, this.footage))
     return this.helpers.get(slot).paint(
       meta,
       text,
@@ -291,7 +304,7 @@ class Movie {
       case 'settings':
         return this.settings(o)
       case 'nvenc':
-        return nvenc()
+        return nvenc(o)
       case 'helper':
         return this.helper(o, data)
       case 'start':

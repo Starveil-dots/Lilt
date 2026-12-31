@@ -90,3 +90,38 @@ test('high depth rejects 8-bit backing or readback, quantises only after premult
   for (const [i, n] of [0.6, 0.7, 0.8, 0.375].entries())
     assert(Math.abs(colour.getUint16(i * 2) - n * 65535) <= 1)
 })
+
+test('byte supersampling matches the original unassociation at transparent and fractional edges', () => {
+  let seed = 12345
+  const byte = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) >>> 24
+  const w = 73,
+    h = 32,
+    left = 5,
+    stride = 4 * (w + left + 2) + 1
+  for (const aa of [2, 4])
+    for (const prefix of [0, 1]) {
+      const src = Uint8ClampedArray.from({ length: w * h * aa * aa * 4 }, byte)
+      const out = new Uint8Array(stride * h).fill(87)
+      const expected = out.slice()
+      for (let y = 0; y < h; y++)
+        for (let x = 0; x < w; x++) {
+          let alpha = 0
+          const sums = [0, 0, 0]
+          for (let j = 0; j < aa; j++)
+            for (let i = 0; i < aa; i++) {
+              const offset = ((y * aa + j) * w * aa + x * aa + i) * 4
+              if (y < 8) src[offset + 3] = 0
+              if (y > 15) src[offset + 3] = 255
+              const a = src[offset + 3]
+              alpha += a
+              for (let k = 0; k < 3; k++) sums[k] += src[offset + k] * a
+            }
+          if (!alpha) continue
+          const dest = y * stride + prefix + 4 * (x + left)
+          for (let k = 0; k < 3; k++) expected[dest + k] = Math.round(sums[k] * (1 / alpha))
+          expected[dest + 3] = Math.round(alpha / aa / aa)
+        }
+      resolvePixels(out, stride, left, src, w, h, aa, 8, prefix)
+      assert.deepEqual(out, expected)
+    }
+})

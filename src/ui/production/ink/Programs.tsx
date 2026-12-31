@@ -1,4 +1,6 @@
 import { useRef, useState } from 'react'
+import { bindSprite, type SpriteSheet } from '../../../core/ink/sprite'
+import { fmt } from '../../../core/model'
 import { Typeface } from './Typeface'
 import { Braces, Check, Plus, Trash2, RotateCcw } from 'lucide-react'
 import { uid, near, type Moment, type Ease, type Layer } from '../../../core/model'
@@ -208,6 +210,27 @@ function Editor({
   const [alias, setAlias] = useState('')
   const [inputs, link] = useState(pr?.inputs ?? {})
   const [uses, art] = useState(pr?.uses ?? {})
+  const [images, setImages] = useState<Record<string, SpriteSheet>>()
+  const [picture, pointTo] = useState('')
+  const [tile, tileAt] = useState(0)
+  const [stamp, rename] = useState('')
+  const sheets = images ?? pr?.images ?? {}
+  const bitmaps = p.layers.filter((l) => !!l.image)
+  const chosen = bitmaps.find((l) => l.id === picture) ?? bitmaps[0]
+  const tiles = chosen?.image ? chosen.image.cols * chosen.image.rows : 0
+  const aliasOf = stamp.trim() || chosen?.name || ''
+  const bound = Object.hasOwn(sheets, aliasOf)
+  const bindSheet = () => {
+    if (!chosen || !aliasOf) return
+    const ref = bindSprite(
+      p,
+      { layer: chosen.id, tile: Math.min(tiles - 1, tile) },
+      () => chosen,
+      pr?.outputScale,
+    )
+    setImages({ ...sheets, [aliasOf]: ref })
+    rename('')
+  }
   const [ref, setRef] = useState<Contact>()
   const [asset, setAsset] = useState('')
   const [seq, sequence] = useState(!!pr?.sequence)
@@ -281,6 +304,7 @@ function Editor({
         sequence: seq,
         static: fixed || pr?.static ? fixed : undefined,
         ...(modern && {
+          images: images ? (Object.keys(images).length ? images : null) : undefined,
           appendGlyphs: appendGlyphs && !!bank && !!pr?.glyphs,
           override: override || pr?.override ? override.split(/[，,\s]+/).filter(Boolean) : undefined,
           glyphs: bank
@@ -305,6 +329,7 @@ function Editor({
       if (saved) {
         drafts.delete(token)
         setParams('')
+        setImages(undefined)
         change(dest.layer)
         if (!saved.warnings.length) notify('程序已应用 · ' + Math.min(9, p.frames) + ' 帧试画通过')
       }
@@ -402,6 +427,76 @@ function Editor({
                     if (v) sequence(false)
                   }}
                 />
+                {modern && (
+                  <Fold title={'程序贴图 · ' + Object.keys(sheets).length}>
+                    {Object.entries(sheets).map(([name, s]) => (
+                      <div className="row" key={name}>
+                        <img
+                          width={32}
+                          height={32}
+                          className="stampThumb checker"
+                          src={p.assets[s.asset]}
+                          alt=""
+                        />
+                        <span className="pEllipsis" title={name}>
+                          {name}
+                        </span>
+                        <small>
+                          {fmt(s.w, 1)} × {fmt(s.h, 1)}
+                          {s.cols * s.rows > 1 ? ' · 格 ' + (s.tile ?? 0) : ''}
+                        </small>
+                        <Btn
+                          icon
+                          title={'解除贴图 ' + name}
+                          onClick={() =>
+                            setImages(Object.fromEntries(Object.entries(sheets).filter(([n]) => n !== name)))
+                          }
+                        >
+                          <Trash2 />
+                        </Btn>
+                      </div>
+                    ))}
+                    {chosen ? (
+                      <>
+                        <label className="inkBlock">
+                          图片来源
+                          <Select
+                            label="贴图来源"
+                            value={chosen.id}
+                            options={bitmaps.map((l) => [l.id, l.name])}
+                            onChange={(id) => {
+                              pointTo(id)
+                              tileAt(0)
+                            }}
+                          />
+                        </label>
+                        <label className="inkBlock">
+                          代码里的名字 · 留空用图层名
+                          <input aria-label="贴图别名" value={stamp} onChange={(e) => rename(e.target.value)} />
+                        </label>
+                        {tiles > 1 && (
+                          <Num
+                            label="默认图格"
+                            prefix="图格"
+                            integer
+                            min={0}
+                            max={tiles - 1}
+                            value={Math.min(tile, tiles - 1)}
+                            onChange={tileAt}
+                          />
+                        )}
+                        <Btn className="secondary" onClick={bindSheet}>
+                          {bound ? '替换同名贴图' : '绑定贴图'}
+                        </Btn>
+                      </>
+                    ) : (
+                      <small>要新增贴图，先在画布中导入图片。</small>
+                    )}
+                    <small>
+                      用 c.sprite("名字", x, y) 从中心盖印。试画并应用后，即使移除来源层也能继续用。
+                    </small>
+                  </Fold>
+                )}
                 <Fold title={windows.trim() ? '出场窗 · ' + windows : '出场窗'}>
                   <label className="inkBlock">
                     动作帧范围 · 不含结束帧
@@ -568,10 +663,14 @@ function Editor({
           {pr && layer && !mode && <Params layer={layer} program={pr} />}
           {pr && !mode && (
             <Section title="转为普通画格">
-              <small>保留程序和参数，停用实时计算。连续相同的画面只存一格。</small>
+              <small>
+                {pr.images
+                  ? '盖印贴图请保留程序层或导出 PNG 序列。'
+                  : '保留程序和参数，停用实时计算。连续相同的画面只存一格。'}
+              </small>
               <Btn
                 className="secondary"
-                disabled={!pr.enabled || busy}
+                disabled={!pr.enabled || busy || !!pr.images}
                 onClick={async () => {
                   working(true)
                   const r = await dispatchAsync({ op: 'bake', layer: id })
@@ -594,6 +693,13 @@ function Editor({
                 <br />
                 c.point("名称", x, y) · c.art("画稿名")
                 <br />
+                {modern && (
+                  <>
+                    贴图：c.sprite("名字", x, y, &#123;rotation: 0, scale: 1&#125;)。旋转用弧度，叠光用
+                    lighter。
+                    <br />
+                  </>
+                )}
                 支持 Canvas 路径、裁切、变换和分件。
                 <br />
                 本层挖洞：先 c.save()，设 c.globalCompositeOperation = "destination-out"，画完 c.restore()。

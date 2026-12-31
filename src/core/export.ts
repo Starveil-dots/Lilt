@@ -2,18 +2,26 @@ import { finishes, gradedBackground } from './ink/grade'
 import { strToU8, Zip, ZipPassThrough } from 'fflate'
 import type { OutputKind } from '../desktop'
 import { type Project, activeCell } from './model'
-import { render } from './render'
+import { render, releaseRenderSurfaces } from './render'
+import { prepareMaterials, materialSources, embedMaterials } from './production/media-state'
 import { needsFloat } from './precision'
 import { value, fields } from './motion'
 import { canvas, dataURL } from './images'
 import { workload } from './ink/workload'
 import { blurBleed } from './production/look'
+import {
+  frameFilters,
+  layerFilters,
+  shutterSamples,
+  fullPlane,
+  supportsScreenEffects,
+} from './production/frame-fx'
 import { encodePNG, type Sink, waitFrame } from './png'
 import { game } from './game'
 import { gifIndices } from './gif'
 import { requireScale } from './pixel'
 import { requireFrame } from './production/evaluate'
-import { readyFrame, viewOf, atSegment, timeline, shotFrame } from './production/cuts'
+import { readyFrame, viewOf, atSegment, timeline, shotFrame, productionView } from './production/cuts'
 import { actions, clipProject } from './clips'
 import { looks } from './production/look'
 import type { MovieStats, RenderPlan } from './production/movie'
@@ -22,6 +30,7 @@ import { matte } from './production/matte'
 import { panelFrames, panelScene, includedLayer } from './production/panel-state'
 
 export interface Options {
+  embed?: boolean
   kind: OutputKind
   w: number
   h: number
@@ -128,6 +137,8 @@ export const pngFrame = async (
     report,
     needsFloat(frame.p, frame.t, only),
     blurBleed(frame.p, o.w, o.h),
+    fullPlane(frame.p),
+    supportsScreenEffects(frame.p),
   )
 }
 
@@ -162,12 +173,15 @@ async function gif(p: Project, o: Options, write: Sink, report: Notify) {
   }
 }
 export function rasterLayer(l: Project['layers'][number], p: Project, t: number): boolean {
+  if (l.live?.media) return true
+  if (layerFilters.has(l) || shutterSamples.has(l)) return true
   const pane = panelFrames.get(l)
   if (pane) {
-    if (pane.curl || pane.turn || looks.get(l)?.inks?.length || looks.get(l)?.joint) return true
+    if (pane.curl || pane.turn || pane.quad || looks.get(l)?.inks?.length || looks.get(l)?.joint) return true
     const child = panelScene(pane)
     if (
       child.p.pixel ||
+      frameFilters.has(child.p) ||
       child.p.layers.some(
         (v) =>
           v.visible &&
@@ -189,7 +203,9 @@ export function rasterLayer(l: Project['layers'][number], p: Project, t: number)
     l.image ||
     fields(l, p, t).length ||
     l.pins.some((q) => q.kind === 'blink' && q.enabled && value(q.close, t, p) > 0) ||
-    activeCell(l, t).paths.some((a) => a.erase)
+    activeCell(l, t).paths.some(
+      (a) => a.erase || (a as import('./model').Shape).sprite || a.blend === 'lighter',
+    )
   )
 }
 const esc = (s: string) =>
@@ -203,7 +219,7 @@ async function svg(source: Project, o: Options, write: Sink, report: Notify) {
     ),
   )
   const bg = gradedBackground(p, o.background)
-  if (bg) await write(strToU8(`<rect width="100%" height="100%" fill="${bg}"/>\n`))
+  if (bg && !frameFilters.has(p)) await write(strToU8(`<rect width="100%" height="100%" fill="${bg}"/>\n`))
   const layers = p.layers.filter((l) => l.visible)
   const { vectorLayer, vectorJoin } = await import('./production/vector')
   const joints = (l: Project['layers'][number]) => {
@@ -211,6 +227,7 @@ async function svg(source: Project, o: Options, write: Sink, report: Notify) {
     return joint ? layers.filter((v) => joint.layers.includes(v.id) && value(v.opacity, t, p) > 0) : []
   }
   if (
+    frameFilters.has(p) ||
     layers.some((l) => {
       if (finishes.get(l)?.groups.length || finishes.get(l)?.rims.length || finishes.get(l)?.cuts.length)
         return true
@@ -233,7 +250,7 @@ async function svg(source: Project, o: Options, write: Sink, report: Notify) {
     const blocks: Uint8Array[] = []
     await pngFrame(
       source,
-      { ...o, background: null },
+      frameFilters.has(p) ? o : { ...o, background: null },
       o.time,
       async (b) => {
         blocks.push(b)
@@ -332,7 +349,7 @@ async function verifyPrograms(p: Project, o: Options, report: Notify) {
       const t = start + (i * scope.fps) / o.fps,
         segment = atSegment(scope, t)
       const name = segment?.shot.name ?? scope.action?.name ?? scope.name
-      await readyFrame(scope, t)
+      await readyFrame(scope, t, true)
       if (view && !shotFrame(scope, t).p.layers.some((l) => l.live?.program?.enabled)) continue
       try {
         await meter.sample(
@@ -354,6 +371,13 @@ async function verifyPrograms(p: Project, o: Options, report: Notify) {
   }
 }
 export async function exportTo(p: Project, o: Options, sink: Sink, progress: Notify) {
+  try {
+    return await writeExport(p, o, sink, progress)
+  } finally {
+    releaseRenderSurfaces()
+  }
+}
+async function writeExport(p: Project, o: Options, sink: Sink, progress: Notify) {
   if (o.w < 1 || o.h < 1 || o.fps <= 0 || o.frames < 1) throw Error('请检查分辨率、帧数和帧率')
   if (o.kind !== 'html' && p.pixel) {
     requireScale(p, o.w, o.h)
@@ -361,6 +385,8 @@ export async function exportTo(p: Project, o: Options, sink: Sink, progress: Not
   }
   if (o.assembled && window.lilt && (o.kind === 'mp4' || o.kind === 'mov'))
     return (await import('./production/movie')).assemble(p, o, sink, progress)
+  const initial = viewOf(p)?.root ?? p
+  await prepareMaterials(initial, true)
   if (
     ['sequence', 'game', 'gif', 'mov', 'mp4'].includes(o.kind) &&
     p.production &&
@@ -373,6 +399,13 @@ export async function exportTo(p: Project, o: Options, sink: Sink, progress: Not
   switch (o.kind) {
     case 'html': {
       const { standalone } = await import('./html')
+      if (materialSources(initial).some((s) => s.file)) {
+        if (!o.embed) throw Error('HTML 不能引用本机素材路径。请勾选内嵌，或使用 render --embed')
+        const root = await embedMaterials(initial, (n, total) =>
+          progress((n / total) * 0.85, '内嵌素材 ' + n + ' / ' + total),
+        )
+        return standalone(productionView(root, viewOf(p)?.scope), o.background, sink, progress)
+      }
       return standalone(p, o.background, sink, progress)
     }
     case 'png':

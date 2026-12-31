@@ -6,7 +6,9 @@ import { tag, glyphSpec, typeSpec, type Glyph, type Lettering, type SubTrack, su
 import { flat, saveKnot, stamp } from './score'
 import { live, requireFree, targetLayer, dest } from './edit'
 import { analyzeVoice } from '../production/voice'
+import { duckKeys } from '../production/duck'
 import { preparePanel } from '../production/panel-edit'
+import { resolveMaterial } from '../production/media-edit'
 import type { PanelSource } from './panel-data'
 const look = {
   font: tag.optional(),
@@ -159,6 +161,15 @@ export async function prepareText(p: Project, input: unknown, revision?: number,
   const banks = new Map<string, FontSpec & { text: string; outlines: Glyph[] }>()
   const shared = new Map<string, PanelSource>()
   for (const item of batch) {
+    if (item?.op === 'media') {
+      out.push(await resolveMaterial(p, item))
+      continue
+    }
+    if (item?.op === 'duck') {
+      if (batch.length !== 1) throw Error('请在音轨调整后单独提交 duck')
+      out.push(await duckKeys(p, item))
+      continue
+    }
     if (item?.op === 'panel') {
       out.push(await preparePanel(p, item, revision, shared, material))
       continue

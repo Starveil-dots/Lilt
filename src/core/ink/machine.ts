@@ -17,6 +17,7 @@ export function breakdown(json: string, total: number) {
   for (const shape of shapes) {
     const name = String(shape.section || '未分段')
     let bytes = JSON.stringify(shape).length + 1
+    if (typeof shape === 'number' || shape.stamp !== undefined) bytes += 12 * 8
     const ref = shape.d
     if (typeof ref === 'number' && ref >= 0) {
       const d = ref >= 4096 ? extra[ref - 4096] : added[ref - base]
@@ -155,7 +156,8 @@ export async function startMachine() {
           try {
             const binary = context.typeof(result) === 'object'
             const count = binary ? context.getProp(result, 2).consume((v) => context.getNumber(v)) : 0
-            if (!Number.isSafeInteger(count) || count < 0 || count > 16384) throw Error('画笔坐标数量无效')
+            if (!Number.isSafeInteger(count) || count < 0 || count > packetLimit / 8)
+              throw Error('画笔坐标数量无效')
             const json = binary
               ? context.getProp(result, 0).consume((v) => context.getString(v))
               : context.getString(result)

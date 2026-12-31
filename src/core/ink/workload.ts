@@ -2,6 +2,7 @@ import { type Project } from '../model'
 import { samplingTime } from '../production/timing'
 import { shotFrame } from '../production/cuts'
 import { paintResults, partFrames } from './stage'
+import { paintAhead } from './paint-ahead'
 import { waitFrame } from '../png'
 import {
   availableAt,
@@ -38,6 +39,7 @@ export type LayerReuse = {
   warning?: string
 }
 export type Workload = {
+  workers?: number
   rows: LayerReuse[]
   dropped: { frames: number; boxes: number }
   cacheError?: string
@@ -76,7 +78,19 @@ export function combineRow(a: LayerReuse, b: LayerReuse) {
 }
 // One accounting window per segment or audit. Only deterministic in-project
 // data reaches the cache. Do not wait for a second evaluation to paint it.
-export function workload(usage?: 'transient') {
+type Queue = { frames: number; at: (i: number) => number; jobs: number }
+export function workload(usage?: 'transient', queue?: Queue) {
+  let lanes: ReturnType<typeof paintAhead>
+  let pending: Promise<unknown> | undefined
+  async function drain() {
+    if (!pending) return
+    const t = performance.now()
+    await pending
+    pending = undefined
+    compute += (performance.now() - t) / 1000
+  }
+  let sampleIndex = 0,
+    first = 0
   const cache = typeof window === 'undefined' ? undefined : (window.lilt?.movie ?? window.renderHelper?.cache)
   const directories = new WeakMap<object, Seen>()
   const rows = new Map<string, LayerReuse>()
@@ -95,6 +109,7 @@ export function workload(usage?: 'transient') {
     displayFrame = frame,
     onWarm?: (n: number) => void,
   ) {
+    if (pending) await drain()
     const start = performance.now()
     const { p, t, shot } = shotFrame(root, frame)
     const slots = new Map<
@@ -143,6 +158,8 @@ export function workload(usage?: 'transient') {
       if (reads.length) await Promise.all(reads)
     }
     const calls = new Map<string, number>()
+    const index = sampleIndex++
+    if (lanes) await lanes.accept(index - first, calls)
     let last = performance.now()
     if (p.layers.some((l) => l.live?.program?.sequence)) {
       for (const step of seekSequence(p, t, shot)) {
@@ -156,6 +173,28 @@ export function workload(usage?: 'transient') {
     }
     const out = countDraws((id) => calls.set(id, 1 + (calls.get(id) ?? 0)), read)
     const cost = out.p.layers.reduce((n, l) => n + (paintResults.get(l)?.metrics?.ms ?? 0), 0)
+    // A real sample tells us which brushes are costly. Pass only the
+    // remaining source-clock inputs to independent workers, never an
+    // export surface, a project, source pixels or a host file handle.
+    if (
+      queue &&
+      !lanes &&
+      index < 8 &&
+      queue.frames <= 720 &&
+      queue.frames - index > 5 &&
+      cost >= 2 &&
+      calls.size
+    ) {
+      first = index + 1
+      const when = Array.from(
+        { length: queue.frames - first },
+        (_, j) => shotFrame(root, queue.at(j + first)).t,
+      )
+      lanes = paintAhead(p, when, queue.jobs, (id, t) => {
+        const d = slots.get(id)?.directory
+        return !!d?.names.has(d.key + locator(t))
+      })
+    }
     const saves: Promise<unknown>[] = []
     for (const l of out.p.layers) {
       const r = paintResults.get(l)
@@ -211,7 +250,10 @@ export function workload(usage?: 'transient') {
     }
     if (saves.length) {
       stored = true
-      await Promise.all(saves)
+      // Compression can overlap compositing, but the next sample, seal
+      // and cancellation must all drain these bounded writes first.
+      if (queue) pending = Promise.all(saves)
+      else await Promise.all(saves)
     }
     compute += (performance.now() - start) / 1000
     return out
@@ -219,6 +261,7 @@ export function workload(usage?: 'transient') {
   function result(): Workload {
     const now = evictions()
     return {
+      workers: lanes?.count,
       rows: [...rows.values()],
       compute,
       cacheError,
@@ -228,5 +271,14 @@ export function workload(usage?: 'transient') {
   async function settle() {
     if (cache && stored) await cache('vector-settle').catch(fail)
   }
-  return { sample, result, settle }
+  return {
+    sample,
+    result,
+    settle,
+    drain,
+    close: async () => {
+      lanes?.close()
+      if (pending) await drain()
+    },
+  }
 }

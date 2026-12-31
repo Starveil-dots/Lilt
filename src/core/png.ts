@@ -2,10 +2,11 @@ import { Zlib } from 'fflate'
 import { canvas } from './images'
 import { sizeCanvas } from './deform'
 import { floatContext, readPixels } from './precision'
+import { verifyPlane } from './production/frame-fx'
 
 export type Sink = (bytes: Uint8Array) => Promise<void>
 export type Pixels = { x: number; y: number; w: number; h: number; sample: number }
-type Paint = (ctx: CanvasRenderingContext2D, p: Pixels) => void
+type Paint = (ctx: CanvasRenderingContext2D, p: Pixels) => void | Promise<void>
 type Report = (progress: number) => void
 const crcTable = Uint32Array.from({ length: 256 }, (_, n) => {
   for (let j = 0; j < 8; j++) n = (n >>> 1) ^ (n & 1 ? 0xedb88320 : 0)
@@ -31,6 +32,100 @@ function header(w: number, h: number, depth: 8 | 16) {
   return chunk('IHDR', a)
 }
 type Raw = ArrayLike<number> & { BYTES_PER_ELEMENT: number }
+// Unroll the common 2× byte case. Four opaque samples need only
+// integer sums; keep the original multiply-then-round order for
+// partial coverage, including half-byte ties.
+function resolve2x(
+  buf: Uint8Array,
+  stride: number,
+  left: number,
+  src: Raw,
+  w: number,
+  h: number,
+  prefix: number,
+) {
+  const row = w * 8
+  for (let y = 0; y < h; y++) {
+    let j = prefix + stride * y + 4 * left
+    for (let x = 0, i = y * row * 2; x < w; x++, i += 8, j += 4) {
+      const k = i + row
+      const a = src[i + 3],
+        b = src[i + 7],
+        c = src[k + 3],
+        d = src[k + 7],
+        sum = a + b + c + d
+      if (sum === 1020) {
+        buf[j] = (src[i] + src[i + 4] + src[k] + src[k + 4] + 2) >>> 2
+        buf[j + 1] = (src[i + 1] + src[i + 5] + src[k + 1] + src[k + 5] + 2) >>> 2
+        buf[j + 2] = (src[i + 2] + src[i + 6] + src[k + 2] + src[k + 6] + 2) >>> 2
+        buf[j + 3] = 255
+      } else if (sum) {
+        const s = 1 / sum
+        buf[j] = Math.round((src[i] * a + src[i + 4] * b + src[k] * c + src[k + 4] * d) * s)
+        buf[j + 1] = Math.round((src[i + 1] * a + src[i + 5] * b + src[k + 1] * c + src[k + 5] * d) * s)
+        buf[j + 2] = Math.round((src[i + 2] * a + src[i + 6] * b + src[k + 2] * c + src[k + 6] * d) * s)
+        buf[j + 3] = (sum + 2) >>> 2
+      }
+    }
+  }
+}
+const littleEndian = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1
+function resolve4x(
+  buf: Uint8Array,
+  stride: number,
+  left: number,
+  src: Uint8Array | Uint8ClampedArray,
+  w: number,
+  h: number,
+  prefix: number,
+) {
+  const words = new Uint32Array(src.buffer, src.byteOffset, w * h * 16)
+  const row = w * 4,
+    mask = 0x00ff00ff
+  for (let y = 0; y < h; y++) {
+    let pos = prefix + y * stride + 4 * left
+    for (let x = 0, start = y * row * 4; x < w; x++, start += 4, pos += 4) {
+      // 16 samples sum to at most 4080 per channel, so separated
+      // byte pairs are independent even under full white coverage.
+      let rb = 0,
+        ga = 0
+      for (let j = 0, i = start; j < 4; j++, i += row) {
+        const a = words[i],
+          b = words[i + 1],
+          c = words[i + 2],
+          d = words[i + 3]
+        rb += (a & mask) + (b & mask) + (c & mask) + (d & mask)
+        ga += ((a >>> 8) & mask) + ((b >>> 8) & mask) + ((c >>> 8) & mask) + ((d >>> 8) & mask)
+      }
+      const alpha = ga >>> 16
+      if (alpha === 4080) {
+        buf[pos] = (rb + 8) >>> 4
+        buf[pos + 1] = (ga + 8) >>> 4
+        buf[pos + 2] = (rb + (8 << 16)) >>> 20
+        buf[pos + 3] = 255
+      } else if (alpha) {
+        let r = 0,
+          g = 0,
+          b = 0
+        for (let j = 0; j < 4; j++) {
+          const index = start + j * row
+          for (let i = index; i < index + 4; i++) {
+            const v = words[i],
+              a = v >>> 24
+            r += (v & 255) * a
+            g += ((v >>> 8) & 255) * a
+            b += ((v >>> 16) & 255) * a
+          }
+        }
+        const factor = 1 / alpha
+        buf[pos] = Math.round(r * factor)
+        buf[pos + 1] = Math.round(g * factor)
+        buf[pos + 2] = Math.round(b * factor)
+        buf[pos + 3] = (alpha + 8) >>> 4
+      }
+    }
+  }
+}
 export function resolvePixels(
   buf: Uint8Array,
   stride: number,
@@ -52,6 +147,15 @@ export function resolvePixels(
       buf.set(data.subarray(y * w * 4, (y + 1) * w * 4), stride * y + prefix + left * bpp)
     return
   }
+  if (aa === 2 && depth === 8 && base === 255) return resolve2x(buf, stride, left, src, w, h, prefix)
+  if (
+    aa === 4 &&
+    depth === 8 &&
+    littleEndian &&
+    (src instanceof Uint8ClampedArray || src instanceof Uint8Array) &&
+    !(src.byteOffset & 3)
+  )
+    return resolve4x(buf, stride, left, src, w, h, prefix)
   // Average premultiplied colour, then unassociate. Transparent edges retain
   // colour, rather than introducing a dark fringe when used in a game engine.
   for (let y = 0; y < h; y++)
@@ -111,6 +215,25 @@ export function tilePlan(width: number, height: number, sample: number, high: bo
   return { side, band: Math.max(1, Math.min(side, rows)), guard: 2 }
 }
 
+// Internal edges need neighbouring pixels. At the actual stage boundary,
+// however, a chain of effects must not read a pixel displaced out of the
+// picture by the preceding effect and then pull it back in.
+export function windowFor(
+  width: number,
+  height: number,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  guard: number,
+  bounded: boolean,
+) {
+  const left = bounded ? Math.min(x, guard) : guard,
+    top = bounded ? Math.min(y, guard) : guard
+  const right = bounded ? Math.min(width - x - w, guard) : guard,
+    bottom = bounded ? Math.min(height - y - h, guard) : guard
+  return { x: x - left, y: y - top, w: w + left + right, h: h + top + bottom, left, top }
+}
 /** A bounded-height strip keeps memory proportional to row width, not area. */
 export async function encodePNG(
   width: number,
@@ -122,6 +245,8 @@ export async function encodePNG(
   progress: Report,
   high = false,
   bleed = 0,
+  whole = false,
+  bounded = false,
 ) {
   if (
     !Number.isSafeInteger(width) ||
@@ -137,7 +262,8 @@ export async function encodePNG(
   const bpp = depth / 2,
     row = width * bpp + 1
   const { side, band, guard: margin } = tilePlan(width, height, sample, high)
-  const guard = side < width || band < height ? Math.max(margin, bleed) : margin
+  const guard = whole ? 0 : side < width || band < height ? Math.max(margin, bleed) : margin
+  if (whole) verifyPlane(width, height, sample)
   if ((Math.min(side, width) + 2 * guard) * sample > 32767)
     throw Error('模糊半径超出分块画布，请缩小半径或输出倍率')
   const target = canvas(1, 1)
@@ -150,22 +276,29 @@ export async function encodePNG(
   await write(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]))
   await write(header(width, height, depth))
   await write(chunk('sRGB', Uint8Array.of(0)))
+  if (whole) {
+    sizeCanvas(target, width * sample, height * sample)
+    await paint(ctx, { x: 0, y: 0, w: width, h: height, sample })
+  }
   let tick = performance.now()
   for (let y = 0; y < height; y += band) {
     const h = Math.min(band, height - y)
     const data = new Uint8Array(row * h)
     for (let x = 0; x < width; x += side) {
       const w = Math.min(side, width - x)
+      const region = windowFor(width, height, x, y, w, h, guard, bounded)
       // Render through (not just up to) internal tile edges. Large clipped
       // paths can otherwise lose one alpha step at a viewport boundary.
-      sizeCanvas(target, (w + guard * 2) * sample, (h + guard * 2) * sample)
-      ctx.clearRect(0, 0, target.width, target.height)
-      paint(ctx, { x: x - guard, y: y - guard, w: w + guard * 2, h: h + guard * 2, sample })
+      if (!whole) {
+        sizeCanvas(target, region.w * sample, region.h * sample)
+        ctx.clearRect(0, 0, target.width, target.height)
+        await paint(ctx, { ...region, sample })
+      }
       // For an 8-bit output at native scale, readback is the final conversion.
       const pixels = readPixels(
         ctx,
-        guard * sample,
-        guard * sample,
+        (whole ? x : region.left) * sample,
+        (whole ? y : region.top) * sample,
         w * sample,
         h * sample,
         high && (depth === 16 || sample > 1),

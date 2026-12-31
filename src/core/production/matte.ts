@@ -6,6 +6,7 @@ import { pigmentAlpha } from '../precision'
 import { finishes } from '../ink/grade'
 import { looks } from './look'
 import { grids } from './rigmesh'
+import { frameFilters, layerFilters, shutterSamples } from './frame-fx'
 
 /** Match the opaque background used for an unset MP4 stage in the audit. */
 export function matte(p: Project, scene = p) {
@@ -19,13 +20,16 @@ export function matte(p: Project, scene = p) {
 // Prove a solid backdrop instead of reading HD pixels back from the GPU
 // on every exposure. For any other geometry, inspect the actual alpha.
 export function opaquePlate(p: Project, t: number) {
-  if (p.pixel) return false
+  if (p.pixel || frameFilters.has(p)) return false
   for (const layer of p.layers) {
     if (
       !layer.visible ||
+      layerFilters.has(layer) ||
+      shutterSamples.has(layer) ||
       layer.pins.length ||
       layer.image ||
       layer.live?.panel ||
+      layer.live?.media ||
       looks.has(layer) ||
       grids.has(layer) ||
       finishes.get(layer)?.cuts.length ||

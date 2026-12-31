@@ -1,17 +1,34 @@
 // A small embeddable runtime. No editor UI, Node APIs or remote services.
-import { projectSpec, type Channel, type Project, type Track, lookup, clamp, mod, track } from './core/model'
+import {
+  projectSpec,
+  type Channel,
+  type Project,
+  type Track,
+  lookup,
+  clamp,
+  mod,
+  track,
+  moment,
+  colorSpec,
+  near,
+} from './core/model'
+import { frameNumber, timeOf } from './core/ink/score'
+import { shotMoment } from './core/production/shot-clock'
 import { prepare, dropImages } from './core/images'
 import { makePreview, type Preview } from './core/ink/preview'
-import { render } from './core/render'
+import { renderView as render } from './core/render'
 import { readProjectFile } from './core/project-file'
 import { partFrames } from './core/ink/stage'
-import { point, transform, type Matrix } from './core/motion'
+import { point, transform, type Matrix, value } from './core/motion'
 import { releaseProgram } from './core/ink/program'
+import { offlineMedia, releaseMaterials } from './core/production/media-state'
+import { gainAt } from './core/production/gain'
+import { clipID } from './core/production/data'
 import { clipProject, actions, layerBy } from './core/clips'
 import { rigOf, byBone } from './core/production/rig'
 import { embedSources, namespace, sceneKey, readScene } from './core/production/external'
 import { invalidate, requireFrame } from './core/production/evaluate'
-import { productionView, type Scope, viewOf, shotFrame } from './core/production/cuts'
+import { productionView, type Scope, viewOf, shotFrame, timeline } from './core/production/cuts'
 // Let offline preview tools check the runtime they actually loaded.
 export const features = Object.freeze({
   rimSignal: true,
@@ -21,10 +38,28 @@ export const features = Object.freeze({
   strokeGradient: true,
   blur: true,
   panel: true,
+  quad: true,
   paper: true,
   curveInputs: true,
   voice: true,
   partMask: true,
+  sprite: true,
+  lighter: true,
+  draw: true,
+  layersAt: true,
+  frameOf: true,
+  anchorAt: true,
+  shakeHz: true,
+  frameEffects: true,
+  split: true,
+  tear: true,
+  glow: true,
+  zoom: true,
+  motion: true,
+  motionBlur: true,
+  gainKeys: true,
+  media: true,
+  gainsAt: true,
 })
 export type PlayOptions = {
   autoplay?: boolean
@@ -73,6 +108,8 @@ export async function createPlayer(canvas: HTMLCanvasElement, data: unknown, opt
   embedSources(initial, sources)
   const sheets = [...Object.keys(p.assets), ...[...sources.values()].flatMap((s) => Object.keys(s.assets))]
   try {
+    await offlineMedia(root)
+    for (const scene of sources.values()) await offlineMedia(scene)
     await prepare(root)
     for (const scene of sources.values()) await prepare(scene)
   } catch (e) {
@@ -87,9 +124,21 @@ export async function createPlayer(canvas: HTMLCanvasElement, data: unknown, opt
     disposed = false
   let cache: Preview | undefined,
     generation = 0
+  let sampled: { t: number; frame: ReturnType<typeof requireFrame> } | undefined
   const forget = () => {
     generation++
     cache = undefined
+    sampled = undefined
+  }
+  // Reuse the evaluated pose when a host requests multiple planes in the
+  // same frame. No seeking, transport events or mutation of the main canvas.
+  function sample(t: number) {
+    if (disposed) throw Error('播放器已释放')
+    if (!Number.isFinite(t) || t < 0 || t >= p.frames) throw Error('取样帧号应在 [0,' + p.frames + ') 内')
+    if (sampled?.t === t) return sampled.frame
+    const frame = requireFrame(p, t)
+    sampled = { t, frame }
+    return frame
   }
   const overrides = new Map<Track, Track>()
   const invalidatePrograms = () => {
@@ -102,10 +151,9 @@ export async function createPlayer(canvas: HTMLCanvasElement, data: unknown, opt
   const hasSequence =
     actions(root).some((c) => c.layers.some((l) => l.live?.program?.sequence)) ||
     [...sources.values()].some((q) => actions(q).some((c) => c.layers.some((l) => l.live?.program?.sequence)))
-  const renderNow = () => {
-    if (disposed) throw Error('播放器已释放')
+  function camera(canvas: Pick<HTMLCanvasElement, 'width' | 'height'>, crop?: PlayOptions['region']): Matrix {
     const k = Math.min(canvas.width / p.width, canvas.height / p.height)
-    const view: Matrix = crop
+    return crop
       ? [
           canvas.width / crop[2],
           0,
@@ -115,6 +163,80 @@ export async function createPlayer(canvas: HTMLCanvasElement, data: unknown, opt
           (-crop[1] * canvas.height) / crop[3],
         ]
       : [k, 0, 0, k, (canvas.width - p.width * k) / 2, (canvas.height - p.height * k) / 2]
+  }
+  type PlaneOptions = { layers?: string[]; background?: string | null; region?: PlayOptions['region'] }
+  function draw(target: HTMLCanvasElement | OffscreenCanvas, at: number, settings: PlaneOptions = {}) {
+    if (target === canvas) throw Error('draw 请传入独立画布；主画布请用 seek')
+    if (!target?.width || !target.height || typeof target.getContext !== 'function')
+      throw Error('请提供有效的目标画布')
+    for (const key of Object.keys(settings))
+      if (!['layers', 'background', 'region'].includes(key)) throw Error('draw 不支持参数：' + key)
+    const { layers, background, region = crop } = settings
+    if (
+      region !== undefined &&
+      (!Array.isArray(region) ||
+        region.length !== 4 ||
+        !region.every(Number.isFinite) ||
+        region[2] <= 0 ||
+        region[3] <= 0)
+    )
+      throw Error('region 需要 [x,y,宽,高]')
+    if (layers !== undefined && (!Array.isArray(layers) || !layers.every((s) => typeof s === 'string')))
+      throw Error('layers 需要图层 ID 数组')
+    if (background !== undefined && background !== null) colorSpec.parse(background)
+    const q = sample(at)
+    const shown = layers && new Set(layers.map((k) => layerBy(q.p, k).id))
+    const output = target.getContext('2d') as CanvasRenderingContext2D | null
+    if (!output) throw Error('目标需要独立的 Canvas2D 上下文')
+    output.save()
+    try {
+      output.globalCompositeOperation = 'source-over'
+      output.globalAlpha = 1
+      output.filter = 'none'
+      output.shadowColor = 'transparent'
+      render(output, q.p, q.t, {
+        view: camera(target, region),
+        shown,
+        background: background === undefined && shown ? null : background,
+      })
+    } finally {
+      output.restore()
+    }
+    return target
+  }
+  function layersAt(at: number) {
+    const q = sample(at)
+    return q.p.layers.map((l, order) => {
+      const opacity = clamp(value(l.opacity, q.t, q.p), 0, 100)
+      return {
+        ...describeLayer(l),
+        order,
+        matrix: [...transform(l, q.p, q.t)],
+        opacity,
+        alpha: opacity / 100,
+        visible: l.visible,
+        blend: l.blend,
+      }
+    })
+  }
+  function frameOf(input: unknown) {
+    if (disposed) throw Error('播放器已释放')
+    const when = moment.parse(input)
+    if (typeof when === 'number') return when
+    const view = viewOf(p)
+    if (!view) return frameNumber(p, when)
+    const sheet = view.root.production?.flat?.film
+    if (view.scope.shot) {
+      const segment = timeline(view.root).find((v) => v.shot.id === view.segments[0].shot.id)!
+      return shotMoment(view.root, segment, when, true)
+    }
+    if (!sheet) throw Error('整片没有共用拍表，请指定动作或单镜')
+    const frame = timeOf(sheet, when, p.fps)
+    return near(frame, Math.round(frame)) ? Math.round(frame) : frame
+  }
+  const renderNow = () => {
+    if (disposed) throw Error('播放器已释放')
+    const view = camera(canvas, crop)
     const discrete =
       opts.interpolate === false || (playing && (hasSequence || !!cache) && opts.interpolate !== true)
     if (
@@ -125,7 +247,7 @@ export async function createPlayer(canvas: HTMLCanvasElement, data: unknown, opt
     )
       return
     const source = discrete ? Math.floor(time) : time
-    const q = requireFrame(p, source)
+    const q = sample(source)
     render(ctx, q.p, q.t, { view })
   }
   const resize = () => {
@@ -205,14 +327,15 @@ export async function createPlayer(canvas: HTMLCanvasElement, data: unknown, opt
     })
     override(changes)
   }
-  const anchor = (id: string, name: string, world = false) => {
-    if (disposed) throw Error('播放器已释放')
-    const frame = requireFrame(p, opts.interpolate === false ? Math.floor(time) : time)
+  const anchorAt = (at: number, id: string, name: string, world = false) => {
+    const frame = sample(at)
     const l = layerBy(frame.p, id),
       key = partFrames.get(l)?.points.get(name)
     if (!key) return null
     return world ? { ...key.world } : point(transform(l, frame.p, frame.t), key.local.x, key.local.y)
   }
+  const anchor = (id: string, name: string, world = false) =>
+    anchorAt(opts.interpolate === false ? Math.floor(time) : time, id, name, world)
   const setBone = (
     id: string,
     values: Partial<Record<'x' | 'y' | 'rotation' | 'length' | 'ikX' | 'ikY', number | null>>,
@@ -282,6 +405,7 @@ export async function createPlayer(canvas: HTMLCanvasElement, data: unknown, opt
     forget()
     invalidatePrograms()
     disposed = true
+    for (const scene of [root, ...sources.values()]) releaseMaterials(scene)
     dropImages(sheets)
     sources.clear()
   }
@@ -291,6 +415,21 @@ export async function createPlayer(canvas: HTMLCanvasElement, data: unknown, opt
     play,
     pause,
     seek,
+    draw,
+    frameOf,
+    gainsAt(at: number) {
+      if (disposed || !Number.isFinite(at) || at < 0 || at >= p.frames)
+        throw Error('播放器已释放或音量采样帧超界')
+      const q = shotFrame(p, at),
+        master = viewOf(p)?.root
+      const rows = (scene: Project, key: string, t: number) =>
+        (scene.production?.audio ?? [])
+          .filter((s) => s.clip === key)
+          .map((s) => ({ id: s.id, clip: key, gain: gainAt(s, t), muted: s.muted }))
+      return [...rows(q.p, clipID(q.p), q.t), ...(master ? rows(master, '@film', q.filmTime) : [])]
+    },
+    layersAt,
+    anchorAt,
     async preload(progress: (n: number) => void = () => {}) {
       pause()
       const stamp = ++generation

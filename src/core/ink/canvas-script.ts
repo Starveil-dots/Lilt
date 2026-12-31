@@ -120,7 +120,7 @@ export const painter = String.raw`
   // Temporary pen strokes change every frame. Send their coordinates as
   // doubles instead of formatting thousands of decimals in the interpreter.
   // User-owned Path2D, clipping and mixed arc paths keep their SVG semantics.
-  const tape=new Float64Array(16384);
+  let tape=new Float64Array(16384);
   let used=0,ops=[],written=0,address;
   function fresh(){path=new Path2D();ops=[];written=0}
   function current(){
@@ -134,6 +134,14 @@ export const painter = String.raw`
     ops=[];written=0;
     return path;
   }
+  function reserveTape(end){
+    if(end<=tape.length)return;
+    if(end>1048576)throw Error("画笔传输超过 8 MiB");
+    let size=tape.length;
+    while(size<end)size*=2;
+    const next=new Float64Array(size);
+    next.set(tape.subarray(0,used));tape=next
+  }
   function strokeData(){
     const n=ops.length;
     if(!n||path.d||used+1+n>tape.length)return reference(current());
@@ -143,15 +151,19 @@ export const painter = String.raw`
     tape[used++]=n;tape.set(ops,used);used+=n;
     return address;
   }
+  function cuts(){
+    if(s.clips.length&&s.cut===undefined){
+      s.cut=clipSets.length;
+      clipSets.push(s.clips.map(k=>({...k,d:reference(k.d)})));
+    }
+    return s.cut
+  }
   function emit(d,props){
     if(!d||s.globalAlpha<=0)return;
     const wire=d===path?strokeData():reference(d);
     if(wire==="")return;
     if(shapes.length>=30000)throw Error("单帧图形过多，请拆分程序图层");
-    if(s.clips.length&&s.cut===undefined){
-      s.cut=clipSets.length;
-      clipSets.push(s.clips.map(k=>({...k,d:reference(k.d)})));
-    }
+    cuts()
     // emit owns its style object. Copy user-provided styles at the API edge.
     const shape=props;
     shape.d=wire;shape.m=s.m===identity?0:s.m;
@@ -326,7 +338,7 @@ export const painter = String.raw`
   Object.defineProperty(c,"globalCompositeOperation",{
     get:()=>s.globalCompositeOperation,
     set(v){
-      if(v!=="source-over"&&v!=="destination-out"&&v!=="multiply"&&v!=="screen")throw Error("程序画笔不支持 globalCompositeOperation="+v+"；可用 source-over 叠画、multiply 正片叠底、screen 滤色或 destination-out 本层挖洞");
+      if(v!=="source-over"&&v!=="destination-out"&&v!=="multiply"&&v!=="screen"&&v!=="lighter")throw Error("程序画笔不支持 globalCompositeOperation="+v+"；可用 source-over 叠画、multiply 正片叠底、screen 滤色、lighter 相加或 destination-out 本层挖洞");
       s.globalCompositeOperation=v;
     }
   });

@@ -24,7 +24,7 @@ import {
 } from 'lucide-react'
 import { actions } from '../../core/clips'
 import { type Point, type Project, clamp, fmt } from '../../core/model'
-import { render } from '../../core/render'
+import { displayFrame as render } from '../../core/render'
 import { evaluate } from '../../core/production/evaluate'
 import { programErrors } from '../../core/ink/stage'
 import { soundtrack } from '../../core/audio'
@@ -91,7 +91,7 @@ const pages = [
   ['sound', '混音与口型', AudioLines, SoundPage],
   ['assets', '资产与角度', LibraryBig, LibraryPage],
   ['rig', '骨骼与网格', Bone, RigPage],
-  ['effects', '遮罩与顺序', Eclipse, Effects],
+  ['effects', '合成与特效', Eclipse, Effects],
   ['mixer', '动作与姿势', Blend, MixPage],
   ['history', '检索与历史', Search, Find],
 ] as const
@@ -200,14 +200,18 @@ function Screen({
     ]
     if (playing && viewport.z === 1 && previewFrame(c, scene, time, mat)) return
     const playback = playing && viewport.z === 1
+    const overlay =
+      guide && guides
+        ? () => {
+            c.save()
+            c.setTransform(...mat)
+            guide(c, 1 / k / z)
+            c.restore()
+          }
+        : undefined
     if (!playback || showing || !presentOpening(c, scene, time, mat))
-      render(c, liveFrame?.p ?? scene, liveFrame?.t ?? time, { view: mat, playback })
-    if (guide && guides) {
-      c.save()
-      c.setTransform(...mat)
-      guide(c, 1 / k / z)
-      c.restore()
-    }
+      render(c, liveFrame?.p ?? scene, liveFrame?.t ?? time, { view: mat, playback }, overlay)
+    else overlay?.()
   }, [scene, time, w, h, k, guide, viewport, playing, guides, liveFrame])
   const event = (e: PointerEvent<HTMLCanvasElement>) => {
     const r = e.currentTarget.getBoundingClientRect()

@@ -105,7 +105,7 @@ export function needsFloat(p: Project, t: number, only?: string, draft?: Shape):
 }
 
 export function faint(s: Shape) {
-  if (s.erase) return false
+  if (s.erase || s.sprite) return false
   const a = s.alpha ?? 1
   const fill = a * (s.fillAlpha ?? 1)
   return (

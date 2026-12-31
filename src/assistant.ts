@@ -1,4 +1,5 @@
 import { workload } from './core/ink/workload'
+import { materialSources, prepareMaterials } from './core/production/media-state'
 import { requireFrame } from './core/production/evaluate'
 import {
   get,
@@ -19,6 +20,7 @@ import {
   runJob,
   jobStatus,
   markDesktop,
+  checkFlashFile,
   abortJob,
   busyError,
   WorkError,
@@ -412,15 +414,26 @@ async function liveNotes(req: RemoteRequest, onCancel?: (fn: () => void) => void
   const s = get()
   if (!s.linked) throw Error('本机 AI 已暂停')
   const clip = req.action ? current(clipProject(s.p, req.action)).action.id : undefined
+  const cursor = noteCursor
+  const images = !req.noImages && materialSources(s.p).length > 0
+  const notes = noteData(s.p, req.status, !images && !req.noImages, req.id, clip, req.layers, req)
+  if (images) {
+    await prepareMaterials(s.p, true)
+    for (const note of notes) {
+      await readyFrame(clipProject(s.p, note.clip), req.time ?? note.time)
+      Object.assign(note, noteData(s.p, req.status, true, note.id, clip, req.layers, req)[0])
+    }
+    if (get().documentId !== s.documentId || !get().linked) throw Error('工程或连接已变化')
+  }
   return {
     project: s.p.name,
     revision: s.revision,
-    cursor: noteCursor,
-    changed: since !== noteCursor,
+    cursor,
+    changed: since !== cursor,
     unsaved: isDirty(),
     preview: !!s.preview,
     active: current(s.p).action.name,
-    notes: noteData(s.p, req.status, !req.noImages, req.id, clip, req.layers, req),
+    notes,
   }
 }
 
@@ -476,7 +489,14 @@ async function renderRequest(
     onCancel?.(() => {
       cancelled = true
     })
-    const text = serializeProject(spec.embed ? await portable(p) : p)
+    const prepared = spec.embed
+      ? await portable(p, (n, total) => {
+          if (cancelled) throw Error('已取消内嵌')
+          notifyWork?.({ stage: '内嵌素材', frame: n, total, fraction: n / total })
+        })
+      : p
+    const media = materialSources(prepared)
+    const text = serializeProject(prepared)
     const raw = new Blob([text]).stream()
     const stream = spec.gzip ? raw.pipeThrough(new CompressionStream('gzip')) : raw
     let bytes = 0
@@ -489,10 +509,26 @@ async function renderRequest(
         },
       }),
     )
-    return { revision, kind: spec.kind, bytes, encoding: spec.gzip ? 'gzip' : 'json' }
+    return {
+      revision,
+      kind: spec.kind,
+      bytes,
+      encoding: spec.gzip ? 'gzip' : 'json',
+      ...(media.length
+        ? {
+            media: {
+              sources: media.length,
+              linked: media.filter((s) => s.file).length,
+              embeddedFrames: media.reduce((n, s) => n + (s.images?.length ?? 0), 0),
+              embeddedBytes: media.reduce((n, s) => n + (s.images?.reduce((a, i) => a + i.length, 0) ?? 0), 0),
+            },
+          }
+        : {}),
+    }
   }
   const o = settings(p, spec.kind, spec.time ?? (scope.film || scope.shot ? 0 : time))
   o.mode = spec.mode
+  o.embed = spec.embed
   o.jobs = spec.jobs
   o.quality = spec.quality
   o.language = spec.language
@@ -706,6 +742,10 @@ async function handleRequest(
     return window.lilt!.movie('cache', req.payload)
   }
   if (req.cmd === 'state') return state(req.action, req.layers)
+  if (req.cmd === 'check' && req.flash !== undefined) {
+    if (s.busy) throw busyError()
+    return checkFlashFile(req.flash, { from: req.from, to: req.to }, onCancel, notifyWork)
+  }
   if (req.cmd === 'protocol') return manual
   if (req.documentId !== undefined && req.documentId !== s.documentId)
     throw Error('工程已更换，请重新读取 state')
@@ -839,6 +879,15 @@ async function handleRequest(
     return productionRequest({ ...req, cmd: 'edit', name: undefined, payload })
   }
   if (['edit', 'query', 'library', 'revert'].includes(req.cmd)) {
+    if (req.cmd === 'query') {
+      const q = req.payload as import('./core/production/edit').Query
+      if (q?.topic === 'anchors' && (q.from !== undefined || q.to !== undefined || q.format === 'tsv')) {
+        if (s.busy) throw busyError()
+        return runJob('anchors', 1, onCancel, notifyWork, (report, reason) =>
+          productionRequest(req, () => !!reason(), report),
+        )
+      }
+    }
     if (req.cmd === 'edit' && req.guard !== undefined)
       return runJob('guard', 1, onCancel, notifyWork, (report, reason) =>
         productionRequest(req, () => !!reason(), report),
@@ -855,6 +904,8 @@ async function handleRequest(
   if (req.combined && draft) throw Error('请选择单份画稿或蜂群合成')
   const project = draft ? drawingEnd(draft.drawing).p : req.combined ? combined(s.p, s.revision, s.team) : s.p
   const base = clipProject(project, req.cmd === 'action' ? undefined : req.action)
+  if (['hit', 'frame', 'frames', 'compare', 'check'].includes(req.cmd) && materialSources(base).length)
+    await prepareMaterials(base, true)
   const p =
     !req.project && ['frame', 'frames', 'hit', 'media', 'check'].includes(req.cmd)
       ? productionView(base, req)
@@ -1046,6 +1097,11 @@ async function handleRequest(
   }
   if (req.cmd === 'note') {
     if (req.from !== undefined && req.to === undefined) throw Error('请同时指定批注的起始帧和结束帧')
+    if (p.layers.some((l) => l.live?.media)) {
+      await readyFrame(p, req.time ?? req.from ?? s.time)
+      if (get().revision !== s.revision || !get().linked || get().busy || get().documentId !== s.documentId)
+        throw Error('请刷新工程再批注')
+    }
     const note = captureNote(
       p,
       req.time ?? req.from ?? s.time,
@@ -1066,6 +1122,12 @@ async function handleRequest(
     }
   }
   if (req.cmd === 'resolve' || req.cmd === 'reopen') {
+    const ref = s.p.notes?.find((n) => n.id === req.id)
+    if (req.cmd === 'resolve' && ref && materialSources(s.p).length) {
+      await readyFrame(clipProject(s.p, ref.clip), ref.time)
+      if (get().revision !== s.revision || !get().linked || get().busy || get().documentId !== s.documentId)
+        throw Error('请刷新工程再确认')
+    }
     const next =
       req.cmd === 'resolve'
         ? requestReview(s.p, req.id ?? '', req.reply)
@@ -1103,10 +1165,16 @@ async function handleRequest(
       revision: get().revision,
     }
   } else if (req.cmd === 'audio') {
-    if (req.mix) return importSound(req.src ?? '', req.name ?? '对白.wav', req.mix, req.action, true)
-    const sound = await prepareSound(req.src ?? '', req.name ?? '音乐.wav', req.offset ?? 0)
+    const audio = req.mediaPath
+      ? ((await window.lilt!.media('audio', { file: req.mediaPath })) as { text: string }).text
+      : (req.src ?? '')
+    if (get().revision !== s.revision || get().documentId !== s.documentId || !get().linked || get().busy)
+      throw Error('音频解码期间工程已变更，请重新读取状态')
+    const name = req.name ?? req.mediaPath?.split(/[\\/]/).at(-1)
+    if (req.mix) return importSound(audio, name ?? '对白.wav', req.mix, req.action, true)
+    const sound = await prepareSound(audio, name ?? '音乐.wav', req.offset ?? 0)
     if (get().revision !== s.revision || !get().linked || get().busy) throw Error('工程已变化')
-    edit('AI 导入 WAV', (p) => attachSound(p, sound, req.extend), {}, true)
+    edit('AI 导入音频', (p) => attachSound(p, sound, req.extend), {}, true)
   } else if (req.cmd === 'image') {
     if (!req.src || !/^data:image\/(png|jpeg|webp|avif);base64,[0-9a-zA-Z+/=]+$/.test(req.src))
       throw Error('请输入合法的位图数据')

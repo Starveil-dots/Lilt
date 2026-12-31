@@ -143,7 +143,45 @@ export const pen3 = String.raw`
     }
     return advance-(text?tracking:0)
   }
-  for(const name of ["isPointInPath","isPointInStroke","createConicGradient","createPattern","fillText","strokeText","measureText","drawImage","getImageData","putImageData","createImageData","reset"]){
+  // The VM sends only a binding index and primitive values. Keep commands in
+  // the path stream for exact painter order, even across clips and parts.
+  const sheetNames=new Map((fixed.imageNames||[]).map((n,i)=>[n,i]))
+  const spriteOpts=new Set(["rotation","scale","alpha","flip","tile","blend","motion"])
+  const stampModes=new Map([["source-over",0],["multiply",1],["screen",2],["lighter",3],["destination-out",4]])
+  const noOptions=Object.freeze({})
+  c.sprite=(name,x,y,opts=noOptions)=>{
+    const id=sheetNames.get(name)
+    if(id===undefined)throw Error("未绑定贴图："+String(name)+"，请在 program.images 中指定")
+    if(!opts||typeof opts!=="object"||Array.isArray(opts))throw Error("贴图参数需要对象")
+    for(const key in opts)if(!spriteOpts.has(key))throw Error("c.sprite 不认识参数："+key)
+    const {scale=1,rotation=0,alpha=1,tile,flip=false,blend=s.globalCompositeOperation,motion}=opts
+    let w=scale,h=scale
+    if(Array.isArray(scale)){
+      if(scale.length!==2)throw Error("scale 请用倍率或 [横向,纵向]")
+      w=scale[0];h=scale[1]
+    }
+    if(flip===true||flip==="x"||flip==="xy")w=-w
+    else if(flip!==false&&flip!=="y")throw Error("flip 请用布尔值、x、y 或 xy")
+    if(flip==="y"||flip==="xy")h=-h
+    if(tile!==undefined&&(!Number.isSafeInteger(tile)||tile<0))throw Error("tile 从 0 起，应为整数")
+    if(num(alpha)<0||alpha>1)throw Error("贴图 alpha 范围 0–1")
+    const mode=stampModes.get(blend)
+    if(mode===undefined)throw Error("不支持的贴图混合："+blend)
+    if(motion!==undefined&&(!Array.isArray(motion)||motion.length!==2))throw Error("motion 需要 [dx,dy]")
+    num(w);num(h);num(x);num(y);num(rotation)
+    if(!w||!h||!alpha||!s.globalAlpha)return
+    if(shapes.length>=30000)throw Error("单帧图形过多，请拆分程序图层")
+    reserveTape(used+12)
+    const start=used
+    tape[used++]=-1;tape[used++]=id;tape[used++]=x;tape[used++]=y
+    tape[used++]=w;tape[used++]=h;tape[used++]=rotation
+    tape[used++]=s.globalAlpha*alpha;tape[used++]=tile??-1;tape[used++]=mode
+    tape[used++]=motion?num(motion[0]):0;tape[used++]=motion?num(motion[1]):0
+    const cut=cuts()
+    shapes.push(s.m===identity&&!section&&cut===undefined?start:{stamp:start,m:s.m===identity?0:s.m,cut,section})
+  }
+  c.drawImage=()=>{throw Error("程序画笔不支持 drawImage，请用 program.images 绑定图片，再用 c.sprite 盖印")}
+  for(const name of ["isPointInPath","isPointInStroke","createConicGradient","createPattern","fillText","strokeText","measureText","getImageData","putImageData","createImageData","reset"]){
     c[name]=()=>{throw Error("程序画笔不支持 "+name+(/Text$/.test(name)?"；文字请用 program.glyphs 和 c.text":""))}
   }
 `

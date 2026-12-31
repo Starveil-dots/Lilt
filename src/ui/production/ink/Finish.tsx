@@ -11,6 +11,7 @@ import { dispatch } from '../../../production'
 import { problem, notify } from '../../../studio'
 import { download } from '../../../io'
 import { ScopeChoice, Toggle, Fold, lines, safe, marker, When, EasePick, CueRange } from './kit'
+import { FlashFile } from './FlashFile'
 import { useRim } from './Rim'
 
 const colorsOf = (s: string) =>
@@ -563,6 +564,7 @@ export function Audit() {
             )}
             <small>滑窗检查局部闪烁和缓变；仅分区触发的画面列为待看。</small>
           </Section>
+          <FlashFile disabled={running} />
           {(exceptions.length > 0 || issue) && (
             <Section title="检查例外">
               {issue && !scope.shot && issue.kind !== 'program' && (

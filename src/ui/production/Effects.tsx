@@ -3,6 +3,9 @@ import { value } from '../../core/motion'
 import { BringToFront, Eclipse, Paintbrush, Spline, Blend, Plus, Trash2 } from 'lucide-react'
 import { clipID, type Effect } from '../../core/production/data'
 import { fmt, type Moment } from '../../core/model'
+import { isScreen, screenTypes } from '../../core/production/effect-data'
+import { ScreenKeys, fxLabel, type FxValues } from './ScreenKeys'
+import { Layers } from 'lucide-react'
 import { CueRange } from './ink/kit'
 import { dispatch } from '../../production'
 import { Field, Layout, Section, LayerChoice, LayerChecks, useDesk } from './Workspace'
@@ -19,6 +22,11 @@ export function Effects() {
   const { p, time, seek, active, pick } = useDesk()
   const [type, mode] = useState<Effect['type']>('mask')
   const [ids, set] = useState([active])
+  const [target, scope] = useState<'layers' | 'frame'>('layers')
+  const [parameters, change] = useState<FxValues>({})
+  const whole = isScreen(type) && type !== 'motion' && target === 'frame'
+  const title = (name: Effect['type']) =>
+    isScreen(name) ? fxLabel[name] : modes.find((m) => m[0] === name)![1]
   const [children, group] = useState(false)
   const [ref, choose] = useState(p.layers.find((l) => l.id !== active)?.id ?? '')
   const [front, above] = useState(true)
@@ -48,6 +56,9 @@ export function Effects() {
   }
   const fresh = (m: Effect['type']) => {
     mode(m)
+    scope(isScreen(m) && m !== 'motion' ? 'frame' : 'layers')
+    change({})
+    if (!ids.length) set([active])
     setPart('')
     select('')
     if (m === 'order') {
@@ -63,7 +74,9 @@ export function Effects() {
     select(e.id)
     seek(e.from)
     mode(e.type)
-    set(e.layers)
+    set(e.layers.length ? e.layers : [active])
+    scope(e.target ?? 'layers')
+    change({})
     group(false)
     start(e.fromWhen ?? e.from)
     end(e.toWhen ?? e.to)
@@ -79,6 +92,20 @@ export function Effects() {
     blur(e.radius?.base ?? 12)
   }
   const submit = () => {
+    if (isScreen(type)) {
+      const res = dispatch({
+        op: 'effect',
+        id: selected?.id,
+        type,
+        target: whole ? 'frame' : 'layers',
+        ...(whole ? {} : { layers: ids, children }),
+        from,
+        to,
+        ...(!selected ? parameters : {}),
+      })
+      if (res) select(String(res.results[0]))
+      return
+    }
     const res = dispatch({
       op: 'effect',
       id: selected?.id,
@@ -110,6 +137,10 @@ export function Effects() {
       compact
       header={
         <>
+          <Btn active={isScreen(type)} onClick={() => fresh('split')}>
+            <Layers />
+            画面特效
+          </Btn>
           {modes.map(([v, title, Icon]) => (
             <Btn key={v} active={type === v} onClick={() => fresh(v)}>
               <Icon />
@@ -120,27 +151,56 @@ export function Effects() {
       }
       tools={
         <>
-          <Section title="作用范围" actions={<small>选中 {ids.length} 层</small>}>
-            <Field title="单层">
-              <LayerChoice
-                p={p}
-                selected={ids[0] ?? ''}
-                label="效果目标"
-                onChange={(v) => {
-                  pick(v)
-                  set([v])
-                  if (ref === v) choose(p.layers.find((l) => l.id !== v)?.id ?? '')
-                }}
-              />
-            </Field>
-            <label className="check">
-              <input type="checkbox" checked={children} onChange={(e) => group(e.target.checked)} />
-              包含所有子层
-            </label>
-            <details>
-              <summary>多选图层</summary>
-              <LayerChecks p={p} ids={ids} set={set} label="受影响图层" />
-            </details>
+          <Section
+            title="作用范围"
+            actions={<small>{whole ? '字幕不受影响' : '选中 ' + ids.length + ' 层'}</small>}
+          >
+            {isScreen(type) && (
+              <>
+                <Field title="画面特效">
+                  <Select
+                    label="画面特效"
+                    value={type}
+                    onChange={fresh}
+                    options={screenTypes.map((t) => [t, fxLabel[t]])}
+                  />
+                </Field>
+                {type !== 'motion' && (
+                  <div className="pair">
+                    <Btn active={whole} onClick={() => scope('frame')}>
+                      整幅画面
+                    </Btn>
+                    <Btn active={!whole} onClick={() => scope('layers')}>
+                      指定图层
+                    </Btn>
+                  </div>
+                )}
+              </>
+            )}
+            {!whole && (
+              <>
+                <Field title="单层">
+                  <LayerChoice
+                    p={p}
+                    selected={ids[0] ?? ''}
+                    label="效果目标"
+                    onChange={(v) => {
+                      pick(v)
+                      set([v])
+                      if (ref === v) choose(p.layers.find((l) => l.id !== v)?.id ?? '')
+                    }}
+                  />
+                </Field>
+                <label className="check">
+                  <input type="checkbox" checked={children} onChange={(e) => group(e.target.checked)} />
+                  包含所有子层
+                </label>
+                <details>
+                  <summary>多选图层</summary>
+                  <LayerChecks p={p} ids={ids} set={set} label="受影响图层" />
+                </details>
+              </>
+            )}
             <CueRange title="效果" startLabel="效果起帧" from={from} to={to} begin={start} end={end} />
             <div className="three">
               <Btn className="secondary" onClick={single}>
@@ -166,8 +226,16 @@ export function Effects() {
               </Btn>
             </div>
           </Section>
-          <Section title={modes.find(([v]) => v === type)![1]}>
-            {type === 'mask' ? (
+          <Section title={title(type)}>
+            {isScreen(type) ? (
+              <ScreenKeys
+                key={type + selected?.id}
+                type={type}
+                effect={selected}
+                patch={parameters}
+                change={change}
+              />
+            ) : type === 'mask' ? (
               <>
                 <Field title="遮罩来源">
                   <LayerChoice
@@ -310,12 +378,12 @@ export function Effects() {
               className="primary"
               onClick={submit}
               disabled={
-                !ids.length ||
+                (!whole && !ids.length) ||
                 (typeof from === 'number' && typeof to === 'number' && from >= to) ||
                 (type === 'mask' && !ref)
               }
             >
-              {selected ? '更新效果' : '添加效果'}
+              {selected ? (isScreen(type) ? '更新作用范围' : '更新效果') : '添加效果'}
             </Btn>
             {selected && (
               <Btn onClick={() => fresh(type)}>
@@ -342,8 +410,10 @@ export function Effects() {
           {list.map((e) => (
             <div key={e.id} className={'fxRow' + (selected === e ? ' chosen' : '')}>
               <button onClick={() => edit(e)}>
-                <strong>{modes.find((m) => m[0] === e.type)![1]}</strong>
-                <span className="pEllipsis">{e.layers.map(label).join('、')}</span>
+                <strong>{title(e.type)}</strong>
+                <span className="pEllipsis">
+                  {e.target === 'frame' ? '整幅画面' : e.layers.map(label).join('、')}
+                </span>
                 <div>
                   <i
                     style={{
@@ -360,7 +430,9 @@ export function Effects() {
                 icon
                 title={'删除效果 ' + e.id}
                 className="trash"
-                onClick={() => dispatch({ op: 'effect', id: e.id, remove: true })}
+                onClick={() => {
+                  if (dispatch({ op: 'effect', id: e.id, remove: true }) && selected === e) fresh(type)
+                }}
               >
                 <Trash2 />
               </Btn>

@@ -17,7 +17,15 @@ import {
 import { useStudio, modal, edit, update, problem, get, scrub, notify } from '../studio'
 import { current } from '../core/clips'
 import { noteLabel, covers } from '../core/note-time'
-import { addMarker, prepareSound, resolveSound, setRange, wavFile, attachSound } from '../core/audio'
+import {
+  addMarker,
+  prepareSound,
+  resolveSound,
+  setRange,
+  wavFile,
+  attachSound,
+  soundAccept,
+} from '../core/audio'
 import { type Marker, type Project, fmt, pruneAssets, clamp } from '../core/model'
 import { visitNote } from '../controls'
 import { Btn, Dialog, Num, Select } from './parts'
@@ -106,7 +114,7 @@ export async function importWav(file: File) {
   const s = get(),
     data = await prepareSound(await wavFile(file), file.name)
   if (get().p !== s.p) throw Error('工程已切换，请重新导入音频')
-  edit('导入 WAV', (p) => attachSound(p, data), { playing: false }, true)
+  edit('导入音频', (p) => attachSound(p, data), { playing: false }, true)
 }
 export function AudioTools() {
   const p = useStudio((s) => s.p)
@@ -334,8 +342,8 @@ export function AudioDialog() {
             ref={input}
             type="file"
             hidden
-            accept=".wav,audio/wav"
-            aria-label="选择 WAV"
+            accept={soundAccept}
+            aria-label="选择音频"
             onChange={(e) => {
               const f = e.target.files?.[0]
               if (f) void load(f)
@@ -344,7 +352,7 @@ export function AudioDialog() {
           />
           <Btn className="secondary" disabled={pending} onClick={() => input.current?.click()}>
             <Upload />
-            {pending ? '正在解码…' : audio ? '替换 WAV' : '导入 WAV'}
+            {pending ? '正在解码…' : audio ? '替换音频' : '导入音频'}
           </Btn>
           <strong className="filename">{audio?.name}</strong>
           <span className="grow" />

@@ -229,8 +229,8 @@ export function finishFrame(p: Project, list: Grade[], t = 0) {
   }
   if (before !== p.background) backgrounds.set(p, { before, after: p.background })
 }
-const rasterCache = new WeakMap<Bitmap, { maps: Swaps[]; im: Bitmap }>()
-export function gradeImage(l: Layer, source: Bitmap, cache: boolean) {
+const rasterCache = new WeakMap<Bitmap | ImageBitmap, { maps: Swaps[]; im: Bitmap }>()
+export function gradeImage<T extends Bitmap | ImageBitmap>(l: Layer, source: T, cache: boolean): T | Bitmap {
   const maps = finishes.get(l)?.maps
   if (!maps?.length) return source
   const previous = cache ? rasterCache.get(source) : undefined

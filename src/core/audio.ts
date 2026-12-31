@@ -33,7 +33,15 @@ export async function decodeWav(src: string) {
     throw Error('无法解码此音轨，请使用未压缩 PCM WAV')
   }
 }
+export const soundAccept = '.wav,.mp3,.m4a,.flac,.ogg,.opus,.aac,audio/wav'
+export const isSound = (name: string) => /\.(?:wav|mp3|m4a|flac|ogg|opus|aac)$/i.test(name)
 export async function wavFile(file: File) {
+  if (!/\.wav$/i.test(file.name) && file.type !== 'audio/wav') {
+    if (!isSound(file.name)) throw Error('请选择 WAV、MP3、M4A、FLAC、OGG、Opus 或 AAC 音频')
+    const path = window.lilt?.filePath(file)
+    if (!window.lilt || !path) throw Error('请用桌面版选择本机音频，或先转换为 WAV')
+    return ((await window.lilt.media('audio', { file: path })) as { text: string }).text
+  }
   return dataURL(new Blob([file], { type: 'audio/wav' }))
 }
 export async function prepareSound(src: string, name: string, offset = 0) {

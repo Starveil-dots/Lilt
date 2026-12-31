@@ -235,11 +235,40 @@ export function editTiming(p: Project, c: TimingCommand) {
       recheckAppearance.push(l.id)
     }
     const panel = live?.panel
+    if (live?.media) {
+      const v = live.media
+      if (v.timeKeys?.length)
+        v.timeKeys = adjust(v.timeKeys.map((k) => ({ t: k.frame, v: k }))).map((a) => ({ ...a.v, frame: a.t }))
+      if (delta) {
+        if (
+          mode === 'cut' &&
+          v.start >= from &&
+          v.start < end &&
+          !v.timeKeys?.length &&
+          v.freeze === undefined
+        ) {
+          const offset = v.offset + ((end - v.start) * v.speed * v.source.fps) / p.fps
+          if (offset >= v.source.frames && !v.holdLast) l.visible = false
+          v.offset = Math.min(v.source.frames - 1, offset)
+        }
+        v.start = shift(v.start)
+        if (v.to !== undefined) v.to = shift(v.to)
+        if (v.to !== undefined && v.start >= v.to) {
+          l.visible = false
+          v.start = 0
+          delete v.to
+        }
+      }
+    }
     if (panel?.clock === 'action') {
       const keys = <T extends { frame: number }>(rows: T[]) =>
         adjust(rows.map((k) => ({ t: k.frame, key: k }))).map((v) => ({ ...v.key, frame: v.t }))
       panel.timeKeys = keys(panel.timeKeys)
       panel.camera = keys(panel.camera)
+      if (panel.quad) {
+        panel.quad = keys(panel.quad)
+        if (!panel.quad.length) delete panel.quad
+      }
       if (panel.paper) {
         panel.paper.keys = keys(panel.paper.keys)
         if (!panel.paper.keys.length) delete panel.paper
@@ -303,7 +332,12 @@ export function editTiming(p: Project, c: TimingCommand) {
   const b = p.production
   if (all && b?.flat)
     for (const g of b.flat.grades) if (g.clip === clip && g.clipKeys && !g.shot) g.clipKeys = adjust(g.clipKeys)
-  if (all) for (const e of b?.effects ?? []) if (e.clip === clip && e.radius) adjustTrack(e.radius)
+  if (all)
+    for (const e of b?.effects ?? [])
+      if (e.clip === clip) {
+        if (e.radius) adjustTrack(e.radius)
+        for (const tr of Object.values(e.parameters ?? {})) adjustTrack(tr)
+      }
   if (all && b?.cameras[clip] && c.withCamera !== false)
     cameraTracks(b.cameras[clip]).forEach((tr) => adjustTrack(tr, { frames: p.frames, loop: false }))
   const rig = rigOf(p)
@@ -340,7 +374,16 @@ export function editTiming(p: Project, c: TimingCommand) {
           })
         }
     shiftVoices(p, clip, shift)
-    for (const sound of b?.audio ?? []) if (sound.clip === clip) sound.start = shift(sound.start)
+    for (const sound of b?.audio ?? [])
+      if (sound.clip === clip) {
+        sound.start = shift(sound.start)
+        if (sound.gainKeys?.length) {
+          const tr = { base: sound.gain, keys: sound.gainKeys }
+          adjustTrack(tr, { frames: p.frames, loop: false })
+          sound.gain = tr.base
+          sound.gainKeys = tr.keys
+        }
+      }
     p.markers = (p.markers ?? []).filter((m) => !(mode === 'cut' && selected(m.time)))
     for (const m of p.markers) m.time = shift(m.time)
     p.markers.sort((a, b) => a.time - b.time)

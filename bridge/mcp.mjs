@@ -24,7 +24,7 @@ const assignments = {
 }
 
 const server = new McpServer(
-  { name: 'lilt-studio', version: '1.12.0' },
+  { name: 'lilt-studio', version: '1.13.0' },
   {
     instructions:
       '绘动：直接用 lilt_notes 读批注，不查草稿。lilt_session start 后台复用；documentOpen 为 false 时先 lilt_new 或打开工程。team 查看分工。蜂群成员先读 lilt_state，再带不同 agent 名、documentId、revision 和图层 ID 调用 lilt_draw 或 lilt_apply。冲突后重读。动画制作先用 lilt_query 的 search / context / impact 只取必要范围；用 lilt_query({topic:"protocol",id:"program",brief:true}) 查参数，再用 lilt_edit 改演出或分镜。lilt_flat_check 检查平涂和手部。lilt_resolve 只提交待确认，history 配合 lilt_revert 撤回一笔。用户想看时才用 watch 或 swarm。',
@@ -101,6 +101,79 @@ const invoke = async (request) => {
   }
 }
 const read = { readOnlyHint: true }
+server.registerTool(
+  'lilt_flash',
+  {
+    description:
+      '只读检查本机外部视频的闪光，按源帧逐格解码，参数为文件绝对路径、可选起止帧（不含止帧）。返回风险区间及峰值，非专业检测。用 lilt_session 的 status 查看进度。',
+    inputSchema: {
+      file: z.string().min(1),
+      from: z.int().nonnegative().optional(),
+      to: z.int().positive().optional(),
+    },
+    annotations: read,
+  },
+  ({ file, from, to }) => invoke({ cmd: 'check', flash: file, from, to }),
+)
+server.registerTool(
+  'lilt_media',
+  {
+    description:
+      '把本机视频或 PNG 序列目录作为素材图层，不含声音。file 填绝对路径，fps 仅用于序列；start、to 用工程帧（不含止帧），offset、freeze 用源帧。改时间键或解除定格请用 lilt_edit 的 media。',
+    inputSchema: {
+      documentId: z.string(),
+      revision: z.int().nonnegative(),
+      action: z.string().optional(),
+      agent: z.string().optional(),
+      layer: z.string().min(1),
+      create: z.string().min(1).optional(),
+      file: z.string().min(1),
+      fps: z.number().positive().optional(),
+      start: z.number().nonnegative().optional(),
+      to: z.number().positive().optional(),
+      speed: z.number().nonnegative().optional(),
+      offset: z.number().nonnegative().optional(),
+      freeze: z.int().nonnegative().optional(),
+      holdLast: z.boolean().optional(),
+      extend: z.boolean().optional(),
+    },
+  },
+  ({ documentId, revision, action, agent, ...source }) =>
+    invoke({
+      cmd: 'edit',
+      name: '导入素材片段',
+      documentId,
+      revision,
+      action,
+      agent,
+      payload: [{ op: 'media', ...source }],
+    }),
+)
+server.registerTool(
+  'lilt_audio',
+  {
+    description:
+      '将指定本机音频导入工程内的声音片段，支持 WAV、MP3、M4A、FLAC、OGG、Opus 和 AAC。file 为绝对路径，start 用帧，offset / duration 用秒，换录用已有 id 与 replace:true。',
+    inputSchema: {
+      file: z.string().min(1),
+      revision: z.int().nonnegative(),
+      documentId: z.string(),
+      action: z.string().optional(),
+      lane: z.enum(['dialogue', 'sfx', 'music']),
+      id: z.string().optional(),
+      name: z.string().optional(),
+      start: z.number().nonnegative().optional(),
+      offset: z.number().nonnegative().optional(),
+      duration: z.number().positive().optional(),
+      gain: z.number().min(0).max(16).optional(),
+      film: z.boolean().optional(),
+      extend: z.boolean().optional(),
+      replace: z.boolean().optional(),
+    },
+  },
+  ({ file, revision, documentId, action, name, ...mix }) =>
+    invoke({ cmd: 'audio', mediaPath: file, revision, documentId, action, name, mix }),
+)
 // Homogeneous items works both in draft-07 and clients projecting tools to
 // newer JSON Schema dialects. A tuple here used to hide the entire tool.
 const frameView = {
@@ -474,6 +547,7 @@ server.registerTool(
       id: z.string().optional(),
       version: z.number().int().optional(),
       expected: z.number().int().optional(),
+      embed: z.boolean().optional().describe('publish 时把外链素材内嵌为不可变的源帧'),
       instance: z.string().optional(),
       kind: z.enum(['character', 'costume', 'prop', 'set', 'action', 'shot']).optional(),
       name: z.string().optional(),
@@ -496,9 +570,11 @@ server.registerTool(
   'lilt_query',
   {
     description:
-      '制作数据。overview 列出指令名，protocol 传 id 只看所需参数。drawings/anchors 画稿、接点和曲线，programs/modules 程序和公用代码，performance 表演，cords 连线，letters/subtitles 大字和字幕，beats 对拍，grades/style 外观，timeline 整片，timing 摄影表，rig 骨骼，strips 片段，poses 姿势，audio/voices 声轨和开度，panels 分窗，effects 效果，links 引用，search 用 text 检索，context 限 layers 和 from/to 看必要依赖，impact 按 id 查影响，history 列出可撤回提交。',
+      '制作数据。overview 列出指令名，protocol 传 id 只看所需参数。drawings/anchors 画稿、接点和曲线，programs/modules 程序和公用代码，performance 表演，cords 连线，letters/subtitles 大字和字幕，beats 对拍，grades/style 外观，timeline 整片，timing 摄影表，rig 骨骼，strips 片段，poses 姿势，audio/voices 声轨和开度，panels 分窗，media 视频和序列，effects 效果，links 引用，search 用 text 检索，context 限 layers 和 from/to 看必要依赖，impact 按 id 查影响，history 列出可撤回提交。',
     inputSchema: {
       topic: z.string().optional(),
+      format: z.enum(['json', 'tsv']).optional().describe('anchors 可导出 F 和接点 XY 列的 TSV'),
+      film: z.boolean().optional().describe('anchors 用全片帧号；传 from/to 返回逐帧接点，止帧不含'),
       brief: z.boolean().optional().describe('protocol 每行一个参数；id 可用逗号列出多条。省略 id 列指令名'),
       id: z.string().optional(),
       action: z.string().optional(),
@@ -519,7 +595,7 @@ server.registerTool(
   'lilt_edit',
   {
     description:
-      '制作台与演出：program、param、drawing、perform、cord、text、glyph、beats、subtitle、grade、crop、voice 开度、panel 分窗与翻页、checkIgnore、时间、摄影机与镜头。先用 lilt_query 读对应参数，commands 为含 op 的指令列表。整批提交并可撤销，guard 可指定返修窗。',
+      '制作台与演出：program 画笔及贴图、param、drawing、perform、cord、text、glyph、beats、subtitle、grade、crop、voice 开度、panel 分窗与透视、media、effect 图层/整幅特效、sound 音量键、duck 压低音乐、checkIgnore、时间、机位震动与镜头。先用 lilt_query 读对应参数，commands 为含 op 的指令列表。整批提交并可撤销，guard 可指定返修窗。',
     inputSchema: {
       agent: z.string().trim().min(1).max(64).optional(),
       commands: z.array(z.record(z.string(), z.unknown())).min(1),

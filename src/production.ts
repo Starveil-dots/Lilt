@@ -12,7 +12,7 @@ import type { RemoteRequest } from './desktop'
 import { type Scope, shotCamera, shotFrame, productionView, readyFrame } from './core/production/cuts'
 import { autoLip, addSound } from './core/production/audio'
 import { clipID } from './core/production/data'
-import { readInk, inkTopics } from './core/ink/inspect'
+import { readInk, inkTopics, anchorRange } from './core/ink/inspect'
 import { prepareText } from './core/ink/type-edit'
 import { clipProject } from './core/clips'
 import { library, preloadOperation, assetUse, dependencies } from './library'
@@ -251,7 +251,12 @@ export function openDesk() {
 export function outputScope(scope: Scope, time: number) {
   update({ modal: 'export', renderScope: { ...scope, time }, playing: false })
 }
-async function inspect(s: Studio, o: Query = {}, aborted?: () => boolean) {
+async function inspect(
+  s: Studio,
+  o: Query = {},
+  aborted?: () => boolean,
+  report?: (n: number, label: string, f: number, total: number) => void,
+) {
   async function history(p: Project, t: number, shot?: unknown) {
     if (!o.topic || !['programs', 'anchors', 'performance', 'cords', 'context'].includes(o.topic)) return
     if (!Number.isFinite(t) || t < 0 || t >= p.frames) return
@@ -265,6 +270,20 @@ async function inspect(s: Studio, o: Query = {}, aborted?: () => boolean) {
     }
   }
   const { p } = s
+  const span = o.from !== undefined || o.to !== undefined
+  if (span && o.topic !== 'context' && o.topic !== 'anchors')
+    throw Error((o.topic ?? 'overview') + ' 不支持区间查询，请去掉 from / to')
+  if (o.format !== undefined && o.format !== 'json' && o.format !== 'tsv')
+    throw Error('查询格式仅支持 json 或 tsv')
+  if (o.format === 'tsv' && o.topic !== 'anchors') throw Error('只有 anchors 可导出 TSV')
+  if (o.film && o.topic !== 'anchors') throw Error('只有接点查询支持 film，拍表用 query beats 的 film 字段')
+  if (o.topic === 'anchors' && (span || o.format === 'tsv'))
+    return anchorRange(
+      productionView(clipProject(p, o.action), { film: o.film, shot: o.shot }),
+      o,
+      aborted,
+      report,
+    )
   if (o.limit !== undefined && (!Number.isSafeInteger(o.limit) || o.limit <= 0)) throw Error('数量应为正整数')
   if (o.topic === 'history')
     return s.records
@@ -279,11 +298,13 @@ async function inspect(s: Studio, o: Query = {}, aborted?: () => boolean) {
     return searchIndex([...project, ...assets], o.text ?? o.id ?? '', o.limit)
   }
   if (
-    o.shot &&
+    (o.shot || o.film) &&
     o.topic &&
-    [...inkTopics, 'style', 'letters', 'beats', 'grades', 'voices', 'panels', 'audio'].includes(o.topic)
+    [...inkTopics, 'style', 'letters', 'beats', 'grades', 'voices', 'panels', 'audio', 'media'].includes(
+      o.topic,
+    )
   ) {
-    const view = productionView(p, { shot: o.shot }),
+    const view = productionView(clipProject(p, o.action), { shot: o.shot, film: o.film }),
       at = o.time ?? 0
     if (!Number.isFinite(at) || at < 0 || at >= view.frames) throw Error('查询时间超出镜头')
     await readyFrame(view, at)
@@ -322,7 +343,7 @@ export async function productionRequest(
   const s = get()
   if (req.cmd === 'query') {
     const o = req.payload as Query
-    const data = await inspect(s, o, aborted)
+    const data = await inspect(s, o, aborted, progress)
     return { documentId: s.documentId, revision: s.revision, data }
   }
   if (req.cmd === 'library') {

@@ -12,7 +12,7 @@ import {
 import { resizer } from '../core/ink/resize'
 import { trimNoteTimes } from '../core/note-time'
 import { blank, type Project, type Layer, scaleTime, uid, pruneAssets } from '../core/model'
-import { render } from '../core/render'
+import { displayFrame as render } from '../core/render'
 import {
   getImage,
   addImage,
@@ -754,6 +754,12 @@ function Help() {
         <p>
           在「资产与角度」里引用角色、切换朝向。先建骨、绑部件，再存姿势和混合动作。移动到别的电脑前点「另存内嵌副本」。
         </p>
+        <h2>贴图、画面特效和外部片段</h2>
+        <p>
+          <kbd>F3</kbd> 程序图层绑定贴图后，用 c.sprite 盖印。平涂检查可直接预检外部成片的闪光。
+          <kbd>F2</kbd> 在「合成与特效」设置表演层或整幅特效。分窗可拖角做透视；「素材片段」可链接视频或 PNG
+          序列。 旧工程先另存；1.12.0 不能打开带新数据的格式 5 工程。
+        </p>
         <h2>圈选与返修</h2>
         <p>
           暂停后按 <kbd>N</kbd> 圈出问题。想标一整段就填起止帧（含首尾），或选「用播放区间」。写完按{' '}
@@ -769,7 +775,7 @@ function Help() {
         </p>
         <h2>动作与音乐</h2>
         <p>
-          左上切换动作，旁边的加号可以合并另一份 .lilt，笑脸可套用表情。时间轴音符导入 WAV 和歌词；
+          左上切换动作，旁边的加号可以合并另一份 .lilt，笑脸可套用表情。时间轴音符可导入 WAV、MP3 等音频和歌词；
           <kbd>Shift + B</kbd> 标落点，<kbd>[</kbd> 和 <kbd>]</kbd>{' '}
           标循环区间。区间只用于试听。多段对白、音效与音乐请用制作台的「混音与口型」。
         </p>

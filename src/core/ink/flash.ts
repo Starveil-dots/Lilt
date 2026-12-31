@@ -94,24 +94,32 @@ export function flashMonitor(w: number, h: number, fps: number) {
   size[full] = w * h
   const light = bands(size, fps),
     red = bands(size, fps)
+  const luminance = new Float64Array(w * h)
+  const redPixel = new Uint8Array(w * h)
   let prev: Uint8ClampedArray | undefined
   function push(now: Uint8ClampedArray, t: number) {
     let changed = false
-    if (prev) {
+    if (!prev) {
+      for (let k = 0, i = 0; k < cells.length; k++, i += 4) {
+        const r = linear[now[i]],
+          g = linear[now[i + 1]],
+          b = linear[now[i + 2]]
+        luminance[k] = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        redPixel[k] = Number(r > 0 && r >= 0.8 * (r + g + b))
+      }
+    } else {
       const a = new Uint32Array(prev.buffer, prev.byteOffset, w * h),
         b = new Uint32Array(now.buffer, now.byteOffset, w * h)
       for (let k = 0; k < cells.length; k++) {
         if (a[k] === b[k]) continue
         changed = true
         const i = k * 4
-        const r = linear[prev[i]],
-          g = linear[prev[i + 1]],
-          blue = linear[prev[i + 2]]
         const R = linear[now[i]],
           G = linear[now[i + 1]],
           B = linear[now[i + 2]]
-        const old = 0.2126 * r + 0.7152 * g + 0.0722 * blue,
+        const old = luminance[k],
           cur = 0.2126 * R + 0.7152 * G + 0.0722 * B
+        luminance[k] = cur
         const delta = cur - old
         const general = Math.abs(delta) >= 0.1 && Math.min(cur, old) < 0.8
         if (general) {
@@ -119,13 +127,14 @@ export function flashMonitor(w: number, h: number, fps: number) {
           vote[cells[k]]++
           vote[full]++
         }
-        const before = r > 0 && r >= 0.8 * (r + g + blue)
-        const after = R > 0 && R >= 0.8 * (R + G + B)
+        const before = redPixel[k]
+        const after = Number(R > 0 && R >= 0.8 * (R + G + B))
+        redPixel[k] = after
         if (!before && !after) continue
         // Screen conservatively for saturated-red entries and exits,
         // including near-equiluminant changes. This is an editorial alert,
         // not a viewing-angle / display-specific compliance measurement.
-        if (general || redShift(r, g, blue, R, G, B)) {
+        if (general || redShift(linear[prev[i]], linear[prev[i + 1]], linear[prev[i + 2]], R, G, B)) {
           const vote = (before === after ? delta > 0 : after) ? red.up : red.down
           vote[cells[k]]++
           vote[full]++

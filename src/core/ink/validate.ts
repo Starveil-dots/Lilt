@@ -1,6 +1,8 @@
 import type { Layer, Project } from '../model'
 import type { Contact } from './schema'
 import { verifyPanel } from './panel-data'
+import { checkSprites } from './sprite'
+import { checkMaterial } from './media-data'
 export function verifyInk(p: Project) {
   const b = p.production?.flat
   if (!b) {
@@ -54,9 +56,12 @@ export function verifyInk(p: Project) {
           if (a && !assets.has(a)) throw Error('眨眼控制点仍引用画稿：' + a)
       if (info) {
         if (info.panel) verifyPanel(info.panel)
+        if (info.media) checkMaterial(info.media)
+        if (info.program?.images) checkSprites(p, l)
         if (
-          [info.cards?.length, info.cord, info.text, info.program, info.part, info.panel].filter(Boolean)
-            .length > 1
+          [info.cards?.length, info.cord, info.text, info.program, info.part, info.panel, info.media].filter(
+            Boolean,
+          ).length > 1
         )
           throw Error('同一图层只能有一种动态内容：' + l.name)
         if (info.part) {

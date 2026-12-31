@@ -1,3 +1,4 @@
+import { forStorage } from '../file-version'
 import { z } from 'zod'
 import { type Project, type Layer } from '../model'
 import { actions, clipProject, layerBy } from '../clips'
@@ -9,6 +10,7 @@ import {
   verifyPanel,
   type PanelInput,
   type PanelSource,
+  type Quad,
   type Panel,
 } from '../ink/panel-data'
 import { metadata, readAsset, readStored } from './references'
@@ -17,6 +19,7 @@ import { productionView, timeline } from './cuts'
 import { flat } from '../ink/score'
 import { readScene } from './external'
 import { subset } from './subset'
+import { materialSources } from './media-state'
 
 export const panelCommand = z.strictObject({
   op: z.literal('panel'),
@@ -132,6 +135,7 @@ async function freezeSource(
   // selected layers paint; the rest remain available during evaluation.
   const local = [...chosen].filter((id) => basis.layers.some((l) => l.id === id))
   const q = subset(basis, local, false, true, chosen)
+  if (materialSources(q).some((s) => s.file)) throw Error('分窗冻结外链素材前，请先用 save --embed 另存原稿')
   if ([q, ...(q.clips ?? [])].some((s) => s.layers.some((l) => l.live?.panel)))
     throw Error('分窗的依赖不可包含另一个窗口')
   if (q.production || shots.length) {
@@ -212,7 +216,7 @@ async function freezeSource(
   const view = productionView(q, { film: !!shots.length, language: input.language ?? 'none' })
   return {
     name: input.shot ? shots[0].name : source.name,
-    data: JSON.stringify(q),
+    data: JSON.stringify(forStorage(q)),
     width: view.width,
     height: view.height,
     frames: view.frames,
@@ -265,6 +269,14 @@ export function editPanel(p: Project, c: z.infer<typeof panelCommand>) {
     from: c.from ?? old?.from ?? 0,
     to: c.to === null ? undefined : (c.to ?? old?.to),
     paper: c.paper === null ? undefined : (c.paper ?? old?.paper),
+    quad:
+      c.quad === null
+        ? undefined
+        : c.quad
+          ? Array.isArray(c.quad[0])
+            ? [{ frame: 0, points: c.quad as Quad }]
+            : (c.quad as Panel['quad'])
+          : old?.quad,
     background: c.background ?? old?.background ?? !source.layers?.length,
   }
   verifyPanel(panel)

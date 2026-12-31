@@ -4,6 +4,14 @@ import { gzipSync } from 'node:zlib'
 import './pen.mjs'
 await mkdir('generated', { recursive: true })
 await build({
+  entryPoints: ['src/core/ink/flash-report.ts'],
+  outfile: 'generated/flash.cjs',
+  bundle: true,
+  platform: 'node',
+  format: 'cjs',
+  target: 'node22',
+})
+await build({
   entryPoints: ['src/player.ts'],
   outfile: 'generated/lilt-player.js',
   bundle: true,

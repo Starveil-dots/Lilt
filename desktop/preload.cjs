@@ -25,6 +25,8 @@ for (const name of [
   'fonts',
   'catalog',
   'movie',
+  'media',
+  'footage',
   'open',
   'save',
   'saveBitmap',
@@ -45,6 +47,15 @@ for (const name of [
   'launchFile',
 ]) {
   api[name] = async (...args) => {
+    // A single brush packet has a strict bound. Start its compression
+    // without round trips for individual project-sized text chunks.
+    if (
+      name === 'movie' &&
+      args[0] === 'vector-store' &&
+      typeof args[2] === 'string' &&
+      args[2].length <= 8 * 1024 * 1024
+    )
+      return ipcRenderer.invoke('studio:movie', ...args)
     if (['save', 'auto', 'catalog', 'movie', 'finish'].includes(name))
       args = await Promise.all(args.map(sendText))
     if (name === 'begin' && args[0]?.audio)
@@ -55,6 +66,11 @@ for (const name of [
   }
 }
 api.filePath = (file) => webUtils.getPathForFile(file)
+api.onMediaProgress = (fn) => {
+  const cb = (_e, id, count, total) => fn(id, count, total)
+  ipcRenderer.on('studio:media-progress', cb)
+  return () => ipcRenderer.removeListener('studio:media-progress', cb)
+}
 api.onSegment = (fn) => {
   const cb = (_e, key, n) => fn(key, n)
   ipcRenderer.on('studio:segment', cb)

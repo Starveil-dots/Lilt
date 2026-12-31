@@ -1,4 +1,4 @@
-import { modelCommands } from './production'
+import { dispatchAsync, modelCommands } from './production'
 import { DraftWriter } from './core/drafts'
 import { readProjectFile, projectBlob } from './core/project-file'
 import {
@@ -22,7 +22,7 @@ import { register } from './library'
 import { importSvg } from './core/svg'
 import { pixelizeLegacy } from './core/pixel'
 import { rememberPath } from './core/images'
-import { attachSound, prepareSound, wavFile } from './core/audio'
+import { attachSound, prepareSound, wavFile, soundAccept, isSound } from './core/audio'
 import { edit } from './studio'
 import { working } from './core/swarm'
 
@@ -219,7 +219,11 @@ export async function save(as = false, embedded = false, gzip?: boolean) {
       if (!result) return false
       if (!embedded) update({ token: result.token, saved: p })
       if (!embedded) await register(p, result.path)
-      notify('已保存 · ' + result.name)
+      notify(
+        '已保存 · ' +
+          result.name +
+          (embedded ? ' · 内嵌工程 ' + (new Blob([text]).size / 1048576).toFixed(2) + ' MiB' : ''),
+      )
     } else {
       download(await projectBlob(text, !!gzip), p.name + '.lilt')
       if (!embedded) update({ saved: p })
@@ -292,11 +296,31 @@ export async function loadFile(file: File) {
   if (!canChange()) return
   update({ playing: false })
   try {
-    if (/\.wav$/i.test(file.name)) {
+    if (/\.(mp4|m4v|mov|mkv|webm|avi)$/i.test(file.name)) {
+      const source = native?.filePath(file)
+      if (!source) throw Error('请在绘动桌面版导入视频')
+      const layer = uid()
+      if (
+        await dispatchAsync({
+          op: 'media',
+          layer,
+          create: file.name.slice(0, 96),
+          file: source,
+          start: get().time,
+          extend: true,
+        })
+      ) {
+        update({ selected: layer })
+        notify('视频画面已链接 · 在 F2 分窗 → 素材片段调整时间')
+      }
+      return
+    }
+    if (isSound(file.name)) {
       const s = get(),
         a = await prepareSound(await wavFile(file), file.name)
-      if (s.revision !== get().revision) throw Error('工程已变化，重新导入 WAV')
-      edit('导入 WAV', (p) => attachSound(p, a), { modal: 'audio' }, true)
+      if (s.revision !== get().revision || s.documentId !== get().documentId)
+        throw Error('工程已变化，请重新导入音频')
+      edit('导入音频', (p) => attachSound(p, a), { modal: 'audio' }, true)
       return
     }
     if (/\.(lilt|json)$/i.test(file.name)) {
@@ -323,7 +347,10 @@ export async function loadFile(file: File) {
     problem(e)
   }
 }
-export function pick(accept = 'image/png,image/jpeg,image/webp,image/avif,image/bmp,image/svg+xml,.svg,.wav') {
+export function pick(
+  accept = 'image/png,image/jpeg,image/webp,image/avif,image/bmp,image/svg+xml,.svg,.mp4,.m4v,.mov,.mkv,.webm,.avi,' +
+    soundAccept,
+) {
   if (!canChange()) return
   update({ playing: false, modal: undefined })
   const input = document.createElement('input')

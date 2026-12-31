@@ -32,6 +32,7 @@ try {
   })
   await fs.cp('desktop', path.join(dir, 'desktop'), { recursive: true })
   await fs.copyFile('generated/fonts.cjs', path.join(dir, 'desktop', 'fonts.cjs'))
+  await fs.copyFile('generated/flash.cjs', path.join(dir, 'desktop', 'flash.cjs'))
   const { name, productName, description, main } = project
   await fs.writeFile(
     path.join(dir, 'package.json'),

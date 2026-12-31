@@ -31,7 +31,7 @@ export function localWashes(p: Project, t: number, view: Matrix, w: number, h: n
       l.live?.clip ||
       looks.has(l) ||
       finishes.get(l)?.cuts.length ||
-      paths.some((s) => s.erase || s.blend)
+      paths.some((s) => s.erase || s.blend || (s as Shape).sprite)
     )
       return
     const m = mul(view, transform(l, p, t))

@@ -105,7 +105,7 @@ export function subset(
         layers: e.layers.filter((id) => keep.has(id)),
         relative: e.relative && keep.has(e.relative) ? e.relative : undefined,
       }))
-      .filter((e) => e.layers.length)
+      .filter((e) => e.target === 'frame' || e.layers.length)
     b.angles = b.angles
       ?.filter((a) => inScope(a) && ids.has(a.source))
       .map((a) => ({

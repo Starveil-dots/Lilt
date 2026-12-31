@@ -15,7 +15,7 @@ import { When } from './ink/kit'
 import { score } from '../../core/ink/score'
 import { actions } from '../../core/clips'
 import { library } from '../../library'
-import { render } from '../../core/render'
+import { displayFrame as render } from '../../core/render'
 import { loaded } from '../../core/production/external'
 import { catalog, type CatalogItem } from '../../core/production/references'
 import { problem } from '../../studio'
@@ -339,6 +339,15 @@ export function CameraPage() {
   const [method, change] = useState<'smooth' | 'linear' | 'hold'>('hold')
   const [strength, power] = useState(9),
     [decay, falloff] = useState(8)
+  const [pulse, adjust] = useState({
+    hz: undefined as number | undefined,
+    seed: 0,
+    angle: 0,
+    rotation: 0,
+    zoom: 0,
+  })
+  const frequency = pulse.hz ?? Math.min(8, view.fps * 0.4)
+  const invalid = frequency >= view.fps / 2 || (!strength && !pulse.rotation && !pulse.zoom)
   const add = () => {
     const r = dispatch({
       op: 'shot',
@@ -502,7 +511,7 @@ export function CameraPage() {
           {shot && <ShotEdit key={shot.id + shot.clip} shot={shot} scene={scene} go={go} />}
           <Section title="镜头震动">
             <div className="pair">
-              <Num label="震动强度" prefix="强度" suffix="px" min={0.01} value={strength} onChange={power} />
+              <Num label="震动强度" prefix="强度" suffix="px" min={0} value={strength} onChange={power} />
               <Num
                 label="衰减帧数"
                 prefix="衰减"
@@ -513,7 +522,60 @@ export function CameraPage() {
                 onChange={falloff}
               />
             </div>
-            <Btn className="secondary" onClick={() => mark({ shake: { strength, decay } })}>
+            <div className="pair">
+              <Num
+                label="震动频率"
+                prefix="频率"
+                suffix="Hz"
+                min={0.01}
+                step={0.5}
+                value={frequency}
+                onChange={(hz) => adjust({ ...pulse, hz })}
+              />
+              <Num
+                label="震动主方向"
+                prefix="方向"
+                suffix="°"
+                value={pulse.angle}
+                onChange={(angle) => adjust({ ...pulse, angle })}
+              />
+              <Num
+                label="震动旋转"
+                prefix="旋转"
+                suffix="°"
+                step={0.1}
+                value={pulse.rotation}
+                onChange={(rotation) => adjust({ ...pulse, rotation })}
+              />
+              <Num
+                label="震动变焦"
+                prefix="变焦"
+                suffix="%"
+                step={0.5}
+                value={pulse.zoom}
+                onChange={(zoom) => adjust({ ...pulse, zoom })}
+              />
+            </div>
+            <Field title="随机种子">
+              <Num
+                label="震动种子"
+                integer
+                value={pulse.seed}
+                onChange={(seed) => adjust({ ...pulse, seed })}
+              />
+            </Field>
+            <small role="status">
+              {frequency >= view.fps / 2
+                ? '频率需小于 ' + fmt(view.fps / 2) + ' Hz。'
+                : invalid
+                  ? '请设置位移、旋转或变焦。'
+                  : '持续 ' + fmt(decay / view.fps, 3) + ' 秒，震完回到原机位。'}
+            </small>
+            <Btn
+              className="secondary"
+              disabled={invalid}
+              onClick={() => mark({ shake: { strength, decay, ...pulse, hz: frequency } })}
+            >
               {typeof target === 'number' && target === local ? '从当前帧写入震动键' : '从选定落点写入震动键'}
             </Btn>
           </Section>

@@ -120,7 +120,7 @@ class FileSession {
       file = o.filePath
     }
     const nextVersion = schemaVersion(text)
-    if (old && file === old.file && [1, 2, 3].includes(old.version) && nextVersion > old.version) {
+    if (old && file === old.file && [1, 2, 3, 4].includes(old.version) && nextVersion > old.version) {
       const copy = path.join(
         path.dirname(file),
         path.parse(file).name + '.before-v' + nextVersion + '-' + Date.now() + '.lilt',

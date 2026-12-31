@@ -1,4 +1,5 @@
 import type { Project } from './model'
+import { forStorage } from './file-version'
 import { savedScene } from './production/references'
 
 // The editor is immutable. Transfer changed geometry and material only. A
@@ -13,7 +14,7 @@ export class DraftWriter {
     const links: number[] = []
     const pending: [number, unknown][] = []
     const marker = ':lilt:' + crypto.randomUUID()
-    const root = JSON.stringify({ ...savedScene(p), unsaved }, (k, item) => {
+    const root = JSON.stringify({ ...forStorage(p, savedScene(p)), unsaved }, (k, item) => {
       const independent =
         (typeof item === 'string' && item.length >= 4096) ||
         (Array.isArray(item) &&

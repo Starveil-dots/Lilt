@@ -17,7 +17,12 @@ export function reserveInk(src: Project, old?: Bank): Bank | undefined {
     for (const item of f[k] ?? []) ids[k][item.id] ??= uid()
   return ids
 }
-export function mapInk(l: Layer, local: (id: string) => string, bank?: Bank) {
+export function mapInk(
+  l: Layer,
+  local: (id: string) => string,
+  bank?: Bank,
+  asset: (id: string) => string = (id) => id,
+) {
   const a = l.live
   if (!bank) return {}
   const art = (id: string) => bank.drawings[id] ?? id
@@ -41,6 +46,7 @@ export function mapInk(l: Layer, local: (id: string) => string, bank?: Bank) {
         program: a.program
           ? {
               ...a.program,
+              images: remap(a.program.images, (ref) => ({ ...ref, asset: asset(ref.asset) })),
               seed: a.program.seed ?? layerSeed(l.id),
               uses: remap(a.program.uses, art),
               cards: remap(a.program.cards, local),
@@ -144,6 +150,7 @@ export function transferInk(
   title: string,
   clips: Map<string, string>,
   layers: Map<string, string>,
+  asset?: (id: string) => string,
 ) {
   const f = source.production?.flat
   if (!f) return
@@ -152,7 +159,7 @@ export function transferInk(
   const bank = reserveInk(source)!
   for (const clip of clips.values()) {
     const owner = all.find((c) => (c.action?.id ?? 'main') === clip)!
-    owner.layers = owner.layers.map((l) => ({ ...l, ...mapInk(l, (k) => layers.get(k) ?? k, bank) }))
+    owner.layers = owner.layers.map((l) => ({ ...l, ...mapInk(l, (k) => layers.get(k) ?? k, bank, asset) }))
   }
   const ink = mappedInk(source, title, Object.fromEntries(clips), Object.fromEntries(layers), bank, false)!
   b.drawings.push(...ink.drawings)

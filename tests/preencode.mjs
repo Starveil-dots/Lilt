@@ -46,7 +46,7 @@ try {
   const meta = JSON.parse(await fs.readFile(dest('full.wav.json'), 'utf8'))
   assert.deepEqual(
     [meta.sampleRate, meta.validSamples, meta.paddedSamples, meta.channels, meta.version],
-    [48000, 4800000, 0, 2, '1.12.0'],
+    [48000, 4800000, 0, 2, '1.13.0'],
   )
   await edit({ op: 'shot', id: 'full', name: '全段', from: 0, to: 2400 })
   const r = await h.render('slice.mov', '--film', '--wav', '--from', 10, '--to', 13)

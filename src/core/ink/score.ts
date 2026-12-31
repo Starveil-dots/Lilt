@@ -226,9 +226,15 @@ export function lists(
     if (l.live?.text) visit(l.live.text.onsets, l.name + ' 大字', true, l.id, 'text')
   }
   const rig = rigOf(p)
+  for (const sound of p.production?.audio ?? [])
+    if (sound.clip === clipID(p) && sound.gainKeys) visit(sound.gainKeys, '音量', false, sound.id, 'gain')
   if (rig) for (const tr of rigTracks(rig)) visit(tr.keys, '骨骼与网格')
   for (const e of p.production?.effects ?? [])
-    if (e.clip === clipID(p) && e.radius) visit(e.radius.keys, '模糊半径', false, e.id, 'radius')
+    if (e.clip === clipID(p)) {
+      if (e.radius) visit(e.radius.keys, '模糊半径', false, e.id, 'radius')
+      for (const [key, tr] of Object.entries(e.parameters ?? {}))
+        visit(tr.keys, '效果 ' + key, false, e.id, key)
+    }
   for (const g of p.production?.flat?.grades ?? [])
     if (g.clip === clipID(p) && !g.shot && g.clipKeys) visit(g.clipKeys, '组裁切', false, g.id, 'crop')
   const camera = p.production?.cameras[clipID(p)]
@@ -276,7 +282,9 @@ export function relink(p: Project, extend = false, projected = false) {
     let changed = false
     for (const item of items) {
       if (!item.when) continue
-      const at = projected ? frameNumber(p, item.when) : stamp(p, item.when, extend, label === '机位').t
+      const at = projected
+        ? frameNumber(p, item.when)
+        : stamp(p, item.when, extend, label === '机位' || label === '音量').t
       if (!near(at, item.t)) {
         item.t = at
         changed = true
@@ -318,6 +326,8 @@ export function setBeats(p: Project, cmd: z.infer<typeof beatCommand>) {
   if (cmd.detach) {
     if (cmd.film) {
       delete b.film
+      for (const sound of p.production?.audio ?? [])
+        if (sound.clip === '@film') for (const k of sound.gainKeys ?? []) delete k.when
       return { detached: true }
     }
     let count = 0
@@ -370,6 +380,21 @@ export function setBeats(p: Project, cmd: z.infer<typeof beatCommand>) {
   if (cmd.film) {
     b.film = map
     let moved = b.beats[id] ? 0 : relink(p, cmd.extend)
+    for (const sound of p.production?.audio ?? []) {
+      if (sound.clip !== '@film' || !sound.gainKeys) continue
+      for (const k of sound.gainKeys)
+        if (k.when) {
+          const t = timeOf(map, k.when, p.production?.filmFps ?? p.fps)
+          if (t < 0 || !Number.isFinite(t)) throw Error('全片音量键被移到画面之前')
+          if (!near(k.t, t)) {
+            k.t = t
+            moved++
+          }
+        }
+      sound.gainKeys.sort((a, b) => a.t - b.t)
+      if (sound.gainKeys.some((k, i, list) => i && near(k.t, list[i - 1].t)))
+        throw Error('全片音量键调拍后重叠')
+    }
     for (const c of p.clips ?? []) {
       if (b.beats[c.action.id]) continue
       const source = clipProject(p, c.action.id)

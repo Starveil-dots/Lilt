@@ -186,7 +186,7 @@ export function When({
             label={label}
             value={v}
             min={0}
-            max={p.frames - (boundary ? 0 : 0.000001)}
+            max={(scene ?? p).frames - (boundary ? 0 : 0.000001)}
             suffix="F"
             onChange={change}
           />

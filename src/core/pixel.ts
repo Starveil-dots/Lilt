@@ -452,6 +452,13 @@ export function extraTile(p: Project, l: Layer, t: number, copy: boolean) {
         if (v.image.rows !== rows || v.image.cols !== cols) throw Error('共享素材使用了不同的行列布局')
         v.image.rows++
       }
+  for (const a of [p, ...(p.clips ?? [])])
+    for (const v of a.layers)
+      for (const ref of Object.values(v.live?.program?.images ?? {}))
+        if (ref.asset === old) {
+          if (ref.rows !== rows || ref.cols !== cols) throw Error('程序贴图使用了不同的行列布局')
+          ref.rows++
+        }
   const data = out.toDataURL()
   if (data === 'data:,') throw Error('无法扩展位图')
   replaceSheet(p, old, id, data)

@@ -5,7 +5,8 @@ import { faint, floatAvailable, floatContext, isFloat, needsFloat, translucent }
 import { getImage, imageCrop, canvas, withPanelImages } from './images'
 import { panelFrames, panelScene, includedLayer, type PanelFrame } from './production/panel-state'
 import { drawPaper } from './ink/paper'
-import { paint, canvasPath, curve, deviceBox } from './art'
+import { drawQuad, releaseQuad } from './ink/quad'
+import { paint, canvasPath, curve, deviceBox, placeShape } from './art'
 import { blinkColors, gradeImage, finishes, gradedBackground, type RimGroup } from './ink/grade'
 import { renderRim } from './ink/rim'
 import { outline } from './ink/outline'
@@ -14,10 +15,21 @@ import { localWashes, paintWash, type Washes } from './ink/wash'
 import { localPaths } from './morph'
 import { snapPixels, type PixelOptions, paletteBackground } from './pixel'
 import { evaluate } from './production/evaluate'
-import { looks } from './production/look'
+import { looks, blurBleed } from './production/look'
 import { grids, drawSkin } from './production/rigmesh'
 import { point } from './motion'
 import { selectInk, type InkFilter } from './ink/trace'
+import {
+  frameFilters,
+  layerFilters,
+  shutterSamples,
+  supportsScreenEffects,
+  fullPlane,
+  verifyPlane,
+  extent,
+} from './production/frame-fx'
+import { processFilters, releaseGPU } from './production/post'
+import { materialImage, pendingMaterial } from './production/media-state'
 
 const defaultMask = 'M -1.11 -.45 Q -.76 -1.18 .18 -1 Q 1.16 -.9 1.05 .19 Q .98 1.13 .05 1 Q -1 .99 -1.11 -.45Z'
 export function eyelid(pin: Pin, amount: number) {
@@ -71,6 +83,70 @@ function blink(c: CanvasRenderingContext2D, pin: Pin, amount: number, p: Project
   }
   c.restore()
 }
+// Consecutive stamps share a surface and texture lookup. Do not sort by
+// texture: overlapping, translucent artwork has a strict painter's order.
+function drawStamps(
+  c: CanvasRenderingContext2D,
+  paths: Shape[],
+  start: number,
+  l: Layer,
+  m: Matrix,
+  pixel: boolean,
+  override?: PixelOptions['bitmap'],
+  sample = 0,
+) {
+  c.save()
+  const alpha = c.globalAlpha
+  let last: NonNullable<Shape['sprite']>['image'] | undefined,
+    im: ReturnType<typeof getImage> | undefined,
+    tile = -1
+  let crop: ReturnType<typeof imageCrop> | undefined
+  let i = start
+  for (; i < paths.length; i++) {
+    const shape = paths[i],
+      stamp = shape.sprite
+    if (!stamp) break
+    const { image: r } = stamp
+    if (r !== last) {
+      last = r
+      im = gradeImage(
+        l,
+        override?.asset === r.asset ? override.bitmap : getImage(r.asset),
+        override?.asset !== r.asset,
+      )
+      c.imageSmoothingEnabled = !pixel && !r.pixel
+      tile = -1
+    }
+    if (tile !== stamp.tile) crop = imageCrop(im!, r, (tile = stamp.tile))
+    let matrix = shape.matrix
+    if (sample && stamp.motion) {
+      const a = matrix ?? [1, 0, 0, 1, 0, 0]
+      matrix = [a[0], a[1], a[2], a[3], a[4] + sample * stamp.motion[0], a[5] + sample * stamp.motion[1]]
+    }
+    const world = matrix ? mul(m, matrix) : m
+    const rx = (Math.abs(world[0]) * r.w + Math.abs(world[2]) * r.h) * 0.5
+    const ry = (Math.abs(world[1]) * r.w + Math.abs(world[3]) * r.h) * 0.5
+    if (
+      world[4] + rx < -2 ||
+      world[5] + ry < -2 ||
+      world[4] - rx > c.canvas.width + 2 ||
+      world[5] - ry > c.canvas.height + 2
+    )
+      continue
+    const cut = !!(shape.clips?.length || shape.clip)
+    if (cut) {
+      c.save()
+      c.setTransform(...m)
+      placeShape(c, matrix === shape.matrix ? shape : { ...shape, matrix })
+    } else c.setTransform(...world)
+    c.globalAlpha = alpha * (shape.alpha ?? 1)
+    c.globalCompositeOperation = shape.erase ? 'destination-out' : (shape.blend ?? 'source-over')
+    c.drawImage(im!, ...crop!, -r.w * 0.5, -r.h * 0.5, r.w, r.h)
+    if (cut) c.restore()
+  }
+  c.restore()
+  return i
+}
 export function drawContent(
   c: CanvasRenderingContext2D,
   l: Layer,
@@ -86,6 +162,7 @@ export function drawContent(
   washes?: Washes,
   beforeCrop = false,
   filter?: InkFilter,
+  stampSample = 0,
 ) {
   c.save()
   c.setTransform(...m)
@@ -109,15 +186,27 @@ export function drawContent(
     if (mesh) drawSkin(c, mesh, m, im, imageCrop(im, r, cel.tile ?? 0), r, l.pixel || !!p.pixel)
     else c.drawImage(im, ...imageCrop(im, r, cel.tile ?? 0), r.x, r.y, r.w, r.h)
   }
+  if (l.live?.media && pass !== 'contour' && !vectorSelection) {
+    const frame = materialImage(l)
+    if (frame) {
+      const { x, y, w, h } = frame.rect
+      c.drawImage(gradeImage(l, frame.image, true), x, y, w, h)
+    }
+  }
   const width = fx?.lineScale === undefined ? undefined : scale * fx.lineScale
   const high = isFloat(c)
   const areas = washes?.get(l)
   const useTiles =
     !high && !areas && playback && !l.pixel && !p.pixel && width === undefined && pass === 'normal'
   const paths = selectInk(l, localPaths(l, p, t, cel), filter)
-  const start = useTiles && backdrop !== undefined ? liveBackdrop(c, paths, m, backdrop) : 0
+  const start =
+    useTiles && backdrop !== undefined && !paths.some((s) => s.sprite) ? liveBackdrop(c, paths, m, backdrop) : 0
   for (let i = start; i < paths.length; i++) {
     const shape = paths[i]
+    if (shape.sprite) {
+      if (pass !== 'contour') i = drawStamps(c, paths, i, l, m, !!p.pixel || l.pixel, override, stampSample) - 1
+      continue
+    }
     const area = areas?.get(i)
     if (area || (high && pass === 'normal' && i + 8 <= paths.length && faint(shape))) {
       const end = paintWash(c, paths, i, m, width, area)
@@ -214,7 +303,8 @@ function paintPanel(ctx: CanvasRenderingContext2D, pane: PanelFrame, m: Matrix, 
       ctx.setTransform(...m)
       ctx.clip(curve(crop))
     }
-    if (pane.definition.paper) drawPaper(ctx, pane, m, frame)
+    if (pane.quad) drawQuad(ctx, pane.quad, r, m, frame)
+    else if (pane.definition.paper) drawPaper(ctx, pane, m, frame)
     else frame(ctx, m)
     ctx.restore()
   })
@@ -226,6 +316,50 @@ function drawLayers(
   o: RenderOptions = {},
   washes?: Washes,
   padBase = 0,
+) {
+  const passes = o.layerOnly ? undefined : frameFilters.get(p)
+  if (!passes?.length) return paintLayers(c, p, t, o, washes, padBase)
+  const { width, height } = c.canvas
+  const scene = pad(padBase, width, height, isFloat(c))
+  const view: Matrix = o.view ?? [width / p.width, 0, 0, height / p.height, 0, 0]
+  const caption = p.layers.at(-1)
+  const exclude = caption?.id === '__lilt_captions' && caption.visible
+  paintLayers(scene, p, t, { ...o, clear: true }, washes, padBase + 1, exclude)
+  processFilters(scene, passes, view)
+  c.save()
+  c.resetTransform()
+  if (o.clear !== false) c.clearRect(0, 0, width, height)
+  c.setTransform(...view)
+  c.beginPath()
+  c.rect(0, 0, p.width, p.height)
+  c.clip()
+  const bg = gradedBackground(p, o.background)
+  if (bg && (bg.length === 7 || bg.length === 4)) {
+    c.fillStyle = bg
+    c.fillRect(0, 0, p.width, p.height)
+  }
+  c.resetTransform()
+  c.drawImage(scene.canvas, 0, 0)
+  c.restore()
+  if (exclude && includedLayer(caption, o.shown)) {
+    paintLayers(
+      c,
+      p,
+      t,
+      { ...o, clear: false, background: null, layerOnly: caption.id },
+      undefined,
+      padBase + 1,
+    )
+  }
+}
+function paintLayers(
+  c: CanvasRenderingContext2D,
+  p: Project,
+  t: number,
+  o: RenderOptions = {},
+  washes?: Washes,
+  padBase = 0,
+  excludeCaption = false,
 ) {
   const { canvas } = c
   const high = isFloat(c)
@@ -251,6 +385,7 @@ function drawLayers(
     o.playback &&
     o.clear !== false &&
     !o.layerOnly &&
+    !o.shown &&
     !o.draft &&
     !o.onion &&
     !o.bitmap &&
@@ -265,6 +400,7 @@ function drawLayers(
             l.visible &&
             (l.image ||
               l.live?.panel ||
+              l.live?.media ||
               l.pins.length ||
               activeCell(l, t).paths.length ||
               looks.has(l) ||
@@ -304,6 +440,8 @@ function drawLayers(
         clamp(value(l.opacity, time, p) / 100, 0, 1) * opacity * (entire && filter.mode === 'fade' ? 0.32 : 1)
       if (alpha === 0) return
       const style = looks.get(l)
+      const filters = asMask ? undefined : layerFilters.get(l)
+      const taps = ghost || asMask || pass === 'contour' ? undefined : shutterSamples.get(l)
       dest.save()
       const cuts = beforeCrop ? finishes.get(l)?.staticCuts : finishes.get(l)?.cuts
       if (cuts?.length) {
@@ -312,7 +450,7 @@ function drawLayers(
         dest.resetTransform()
       }
       const mattes = style?.masks?.filter((mask) => {
-        if (mask.inverted || style?.blur || mask.part) return true
+        if (mask.inverted || style?.blur || mask.part || filters || taps) return true
         const source = p.layers.find((a) => a.id === mask.id)!
         const cel = activeCell(source, time),
           s = cel.paths[0]
@@ -346,7 +484,7 @@ function drawLayers(
       })
       const blur = asMask ? 0 : (style?.blur ?? 0) * density
       const pane = panelFrames.get(l)
-      const isolate = !!(pane || style?.inks?.length || mattes?.length || blur)
+      const isolate = !!(pane || style?.inks?.length || mattes?.length || blur || filters || taps)
       dest.globalAlpha = alpha
       dest.globalCompositeOperation = asMask ? 'source-over' : l.blend
       const moves = fields(l, p, time)
@@ -355,6 +493,9 @@ function drawLayers(
       // left/right placement at large device coordinates.
       if (
         pane &&
+        !pane.quad &&
+        !filters &&
+        !taps &&
         !pane.turn &&
         !pane.curl &&
         !m[1] &&
@@ -383,7 +524,7 @@ function drawLayers(
       }
       const ctx = isolate ? surface(level, target.width, target.height) : dest
       const stroke = ghost ? undefined : draft
-      const content = (ctx: CanvasRenderingContext2D, mat: Matrix) =>
+      const content = (ctx: CanvasRenderingContext2D, mat: Matrix, dt = 0) =>
         pane
           ? paintPanel(ctx, pane, mat, padBase + level + 2, style?.crop)
           : drawContent(
@@ -409,8 +550,21 @@ function drawLayers(
               ctx === c && pass === 'normal' && !asMask ? washes : undefined,
               beforeCrop,
               entire ? undefined : filter,
+              dt,
             )
-      if (pane && !moves.length) content(ctx, m)
+      if (taps) {
+        ctx.save()
+        ctx.globalCompositeOperation = 'lighter'
+        ctx.globalAlpha = 1 / taps.length
+        for (const tap of taps) {
+          const sub = surface(level + 1, target.width, target.height)
+          const pose = mul(plane, tap.matrix)
+          if (moves.length) composite(sub, pose, moves, l.pixel, (temp, m) => content(temp, m, tap.dt))
+          else content(sub, pose, tap.dt)
+          ctx.drawImage(sub.canvas, 0, 0)
+        }
+        ctx.restore()
+      } else if (pane && !moves.length) content(ctx, m)
       else if (
         moves.length ||
         alpha < 1 ||
@@ -438,6 +592,7 @@ function drawLayers(
           ctx.drawImage(matte.canvas, 0, 0)
         }
         ctx.restore()
+        if (filters) processFilters(ctx, filters, plane)
         if (blur) dest.filter = 'blur(' + blur + 'px)'
         dest.drawImage(ctx.canvas, 0, 0)
       }
@@ -472,7 +627,7 @@ function drawLayers(
   }
   const included = (l: Layer) => includedLayer(l, o.shown)
   for (const l of p.layers) {
-    if (!included(l)) continue
+    if (!included(l) || (excludeCaption && l.id === '__lilt_captions')) continue
     if (o.layerOnly ? o.layerOnly !== l.id && '@wrap:' + o.layerOnly !== l.id : !l.visible) continue
     if (!o.layerOnly) {
       finish()
@@ -698,12 +853,15 @@ export function nativePixels(p: Project, t: number, o: RenderOptions = {}, targe
   if (board.height !== p.height) board.height = p.height
   const ctx = board.getContext('2d', { willReadFrequently: true })!
   const plain =
+    !!o.shown ||
+    supportsScreenEffects(p) ||
     !!o.ink ||
     !!o.draft ||
     p.layers.some(
       (l) =>
         (o.layerOnly ? o.layerOnly === l.id : l.visible) &&
         (l.live?.panel ||
+          l.live?.media ||
           finishes.has(l) ||
           looks.has(l) ||
           grids.has(l) ||
@@ -715,6 +873,7 @@ export function nativePixels(p: Project, t: number, o: RenderOptions = {}, targe
     drawFrame(ctx, p, t, {
       video: o.video,
       selected: o.selected,
+      shown: o.shown,
       bitmap: o.bitmap,
       layerOnly: o.layerOnly,
       ink: o.ink,
@@ -725,6 +884,103 @@ export function nativePixels(p: Project, t: number, o: RenderOptions = {}, targe
   snapPixels(p, t, o, new Uint32Array(data.data.buffer), plain)
   ctx.putImageData(data, 0, 0)
   return board
+}
+type PendingView = { playing?: boolean; next?: () => void }
+const pendingViews = new WeakMap<HTMLCanvasElement, PendingView>()
+// Interactive views may wait for a decoder. Exports never take this path:
+// every sink must await its precise frame or report a missing source.
+export function displayFrame(
+  c: CanvasRenderingContext2D,
+  p: Project,
+  t: number,
+  o: RenderOptions = {},
+  after?: () => void,
+) {
+  const current = pendingViews.get(c.canvas)
+  if (current && current.playing === !!o.playback) {
+    // Decode at most one sample per view. With slow video the display
+    // still advances, while a rapid scrub keeps only the last request.
+    current.next = () => displayFrame(c, p, t, o, after)
+    return
+  }
+  const f = evaluate(p, t)
+  const pending = pendingMaterial(f.p)
+  if (!pending) {
+    pendingViews.delete(c.canvas)
+    renderView(c, f.p, f.t, o)
+    after?.()
+    return
+  }
+  const token: PendingView = { playing: !!o.playback }
+  pendingViews.set(c.canvas, token)
+  void pending
+    .then(() => {
+      if (pendingViews.get(c.canvas) === token && (!token.next || token.playing)) {
+        renderView(c, f.p, f.t, o)
+        after?.()
+      }
+    })
+    .catch((e) => {
+      if (pendingViews.get(c.canvas) !== token) return
+      c.save()
+      c.resetTransform()
+      c.fillStyle = '#221e28'
+      c.fillRect(0, 0, c.canvas.width, c.canvas.height)
+      c.fillStyle = '#ffb599'
+      c.font = '18px "Microsoft YaHei UI"'
+      c.fillText('素材读取失败：' + e.message, 12, 34, Math.max(1, c.canvas.width - 24))
+      c.restore()
+    })
+    .finally(() => {
+      if (pendingViews.get(c.canvas) !== token) return
+      pendingViews.delete(c.canvas)
+      token.next?.()
+    })
+}
+// A viewport is a crop of the finished frame, not a new edge for the
+// filters. Keep the original pixel grid, including a fractional pan.
+// Tiled encoders provide their own guards and call render() directly.
+export function renderView(c: CanvasRenderingContext2D, p: Project, t: number, o: RenderOptions = {}) {
+  ;({ p, t } = evaluate(p, t))
+  const m = o.view
+  if (p.pixel || !m || m[1] || m[2] || m[0] <= 0 || m[3] <= 0 || !supportsScreenEffects(p))
+    return render(c, p, t, o)
+  const { width, height } = c.canvas
+  const cw = m[0] * p.width,
+    ch = m[3] * p.height
+  const single = o.layerOnly ? p.layers.find((l) => l.id === o.layerOnly) : undefined
+  const radial = single ? layerFilters.get(single)?.some((f) => f.type === 'zoom') : fullPlane(p)
+  const guard = radial
+    ? Infinity
+    : single
+      ? extent(layerFilters.get(single), m[0], m[3]) +
+        Math.ceil(4 * (looks.get(single)?.blur ?? 0) * Math.sqrt(m[0] * m[3]))
+      : blurBleed(p, cw, ch)
+  if (!guard) return render(c, p, t, o)
+  const x0 = Math.max(Math.floor(m[4]), -guard),
+    y0 = Math.max(Math.floor(m[5]), -guard)
+  const x1 = Math.min(Math.ceil(m[4] + cw), width + guard),
+    y1 = Math.min(Math.ceil(m[5] + ch), height + guard)
+  const w = x1 - x0,
+    h = y1 - y0
+  if (x0 === 0 && y0 === 0 && w === width && h === height) return render(c, p, t, o)
+  if (w > 0 && h > 0) verifyPlane(w, h, 1)
+  const tile = w > 0 && h > 0 ? canvas(w, h) : undefined
+  try {
+    if (tile)
+      render(tile.getContext('2d')!, p, t, {
+        ...o,
+        clear: true,
+        view: [m[0], 0, 0, m[3], m[4] - x0, m[5] - y0],
+      })
+    c.save()
+    c.resetTransform()
+    if (o.clear !== false) c.clearRect(0, 0, width, height)
+    if (tile) c.drawImage(tile, x0, y0)
+    c.restore()
+  } finally {
+    if (tile) tile.width = tile.height = 1
+  }
 }
 export function render(c: CanvasRenderingContext2D, p: Project, t: number, o: RenderOptions = {}) {
   ;({ p, t } = evaluate(p, t))
@@ -771,6 +1027,14 @@ export function render(c: CanvasRenderingContext2D, p: Project, t: number, o: Re
   }
   c.restore()
 }
+// Release large temporary surfaces when the user finishes a master render.
+export function releaseRenderSurfaces() {
+  for (const buf of [...pads, ...floatPads, ...cpuPads, work, fastBoard, scratch]) {
+    if (buf && buf.width * buf.height > 4096 * 2160) buf.width = buf.height = 1
+  }
+  releaseGPU()
+  releaseQuad()
+}
 export function snapshot(
   p: Project,
   t: number,
@@ -786,7 +1050,7 @@ export function snapshot(
   const out = canvas(Math.max(1, Math.round(w * k)), Math.max(1, Math.round(h * k)))
   const sx = out.width / w,
     sy = out.height / h
-  render(out.getContext('2d')!, p, t, {
+  renderView(out.getContext('2d')!, p, t, {
     view: [sx, 0, 0, sy, -x * sx, -y * sy],
     layerOnly,
     ink,

@@ -59,6 +59,13 @@ export function resizer(sx: number, sy: number) {
     if (!a) return
     if (a.points) a.points = points(a.points)
     if (a.clip) a.clip = path(a.clip)
+    if (a.media) {
+      const r = a.media.rect
+      r.x *= sx
+      r.y *= sy
+      r.w *= sx
+      r.h *= sy
+    }
     if (a.panel) {
       const r = a.panel.rect
       r.x *= sx
@@ -66,6 +73,11 @@ export function resizer(sx: number, sy: number) {
       r.w *= sx
       r.h *= sy
       if (a.panel.clip) a.panel.clip = path(a.panel.clip)
+      for (const k of a.panel.quad ?? [])
+        for (const q of k.points) {
+          q[0] *= sx
+          q[1] *= sy
+        }
     }
     for (const k of a.clipKeys ?? []) if (k.path) k.path = path(k.path)
     if (a.dock) a.dock.offset = pt(a.dock.offset)

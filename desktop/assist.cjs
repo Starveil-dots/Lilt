@@ -34,6 +34,7 @@ function executable(name) {
 
 const codex = executable('codex')
 const ffmpeg = executable('ffmpeg')
+const ffprobe = executable('ffprobe')
 let controller
 async function connectModel(job, onOperations) {
   if (controller) throw Error('已有请求正在处理')
@@ -354,4 +355,4 @@ class Bridge {
     } catch {}
   }
 }
-module.exports = { Bridge, connectModel, stopAI, codex, ffmpeg }
+module.exports = { Bridge, connectModel, stopAI, codex, ffmpeg, ffprobe }

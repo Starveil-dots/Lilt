@@ -44,6 +44,7 @@ import { must, upsert, clipID } from '../production/data'
 import { timeline } from '../production/cuts'
 import { current, isDraft } from 'immer'
 import { paintResults } from './stage'
+import { imageInput, bindSprite } from './sprite'
 import { retainedPaths } from './program'
 import { requireFrame } from '../production/evaluate'
 import { setCrop } from './crop'
@@ -73,6 +74,7 @@ const parameter = z.union([
 ])
 export const programCommand = z.strictObject({
   op: z.literal('program'),
+  images: z.record(tag, imageInput).nullable().optional(),
   ...brushOptions,
   appearance: appearanceSpec.nullable().optional(),
   glyphs: glyphBank.extend({ outlines: glyphBank.shape.outlines.optional() }).nullable().optional(),
@@ -317,8 +319,11 @@ export function targetLayer(p: Project, c: Destination) {
 export function live(l: Layer): Live {
   return (l.live ??= {})
 }
-export function requireFree(l: Layer, type: 'program' | 'cord' | 'text' | 'cards' | 'part' | 'panel') {
-  const used = (['program', 'cord', 'text', 'cards', 'part', 'panel'] as const).filter(
+export function requireFree(
+  l: Layer,
+  type: 'program' | 'cord' | 'text' | 'cards' | 'part' | 'panel' | 'media',
+) {
+  const used = (['program', 'cord', 'text', 'cards', 'part', 'panel', 'media'] as const).filter(
     (k) => l.live?.[k] && k !== type,
   )
   if (used.length) throw Error('这个图层已有动态内容，请用空层或先移除原来的内容')
@@ -350,6 +355,8 @@ function editDrawing(p: Project, c: z.infer<typeof drawingCommand>) {
     } else
       paths = source.live?.program?.enabled ? output(snapshot(p), source.id, t).all : localPaths(source, p, t)
   }
+  if ((paths as import('../model').Shape[] | undefined)?.some((s) => s.sprite))
+    throw Error('贴图不能提取为矢量画稿，请保留程序层或导出 PNG')
   let parts = c.parts ?? old?.parts
   if (c.part) {
     if (!c.source && !c.paths) throw Error('请为分件提供原画层或路径')
@@ -487,6 +494,17 @@ function editProgram(p: Project, l: Layer, c: z.infer<typeof programCommand>) {
     glyphs: c.glyphs === null ? undefined : c.glyphs ? glyphBank.parse(c.glyphs) : old?.glyphs,
     outputScale: old?.outputScale,
     code: must(c.code ?? old?.code, '请写入 draw 函数'),
+    images:
+      c.images === null
+        ? undefined
+        : c.images
+          ? Object.fromEntries(
+              Object.entries(c.images).map(([name, q]) => [
+                name,
+                bindSprite(p, q, (ref) => layerBy(p, ref), old?.outputScale),
+              ]),
+            )
+          : old?.images,
     enabled: c.enabled ?? old?.enabled ?? true,
     modules: c.modules ?? old?.modules,
     seed: c.seed === null ? undefined : (c.seed ?? old?.seed),
@@ -542,6 +560,7 @@ function editProgram(p: Project, l: Layer, c: z.infer<typeof programCommand>) {
     }
   }
   if (program.static && program.sequence) throw Error('静态层不能同时启用顺序运行')
+  if (program.images && program.api !== 3) throw Error('程序贴图需要画笔 api:3')
   if (c.appearance?.ranges.some((r) => r.to > p.frames)) throw Error('出场窗超出动作时长')
   if (program.api !== 3 && (program.override?.length || program.glyphs))
     throw Error('模块替换和程序字库需要显式指定 api:3')
@@ -611,6 +630,7 @@ function bake(p: Project, l: Layer, c: z.infer<typeof bakeCommand>) {
   let count = 0
   for (let t = from; t < to; t += c.step ?? 1) {
     const r = output(original, l.id, t)
+    if (r.all.some((s) => s.sprite)) throw Error('程序贴图不能烘焙为矢量画格，请保留程序层或输出图集')
     const paths = retainedPaths(r, separate)
     for (const e of entries) {
       const name = e.item.live?.part?.name

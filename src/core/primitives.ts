@@ -111,7 +111,7 @@ export const shapeSpec = z
     width: z.number().positive().optional(),
     alpha: fraction.optional(),
     erase: z.boolean().optional(),
-    blend: z.enum(['multiply', 'screen']).optional(),
+    blend: z.enum(['multiply', 'screen', 'lighter']).optional(),
     rule: z.enum(['nonzero', 'evenodd']).optional(),
     cap: z.enum(['butt', 'round', 'square']).optional(),
     join: z.enum(['miter', 'round', 'bevel']).optional(),
@@ -123,7 +123,8 @@ export const shapeSpec = z
   })
   .refine((o) => o.stroke || o.fill || o.gradient, '请指定填充色或描边色')
   .refine((o) => !(o.erase && o.blend), '挖洞和混色不能同时作用于同一笔')
-export type Shape = z.infer<typeof shapeSpec>
+// Sprites are evaluated program output, not editable SVG paths.
+export type Shape = z.infer<typeof shapeSpec> & { sprite?: import('./ink/sprite').Stamp }
 export const celSpec = z.object({
   t: z.number().nonnegative(),
   paths: z.array(shapeSpec),

@@ -1,5 +1,6 @@
 import { preparePrograms } from './ink/program'
 import { preparePanels } from './production/panel-state'
+import { prepareMaterials } from './production/media-state'
 import { type Project, type ImageRef, layer, uid, blank, type Layer } from './model'
 
 export type Bitmap = HTMLImageElement | HTMLCanvasElement
@@ -67,7 +68,10 @@ export async function prepare(p: Project) {
   await prepareWindowArt(p)
   return p
 }
-export const prepareWindowArt = (p: Project) => preparePanels(p, decode)
+export async function prepareWindowArt(p: Project) {
+  await prepareMaterials(p)
+  await preparePanels(p, decode)
+}
 export function releaseUnused(ids: Set<string>) {
   for (const id of images.keys()) if (!ids.has(id)) images.delete(id)
 }
@@ -99,7 +103,7 @@ export function tiles(s: Sheet) {
     }
   })
 }
-export function imageCrop(img: Bitmap, ref: ImageRef, tile: number) {
+export function imageCrop(img: Bitmap, ref: Pick<ImageRef, 'cols' | 'rows' | 'inset'>, tile: number) {
   const col = tile % ref.cols,
     row = Math.floor(tile / ref.cols),
     inset = ref.inset ?? 0

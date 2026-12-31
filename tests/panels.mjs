@@ -125,7 +125,9 @@ try {
       const page = await browser.newPage({ viewport: { width: 384, height: 144 } })
       await page.route('**/*', (r) => (r.request().url().startsWith('file:') ? r.continue() : r.abort()))
       await page.goto(pathToFileURL(dest('page.html')).href)
-      await page.waitForFunction(() => window.scene || document.querySelector('output').textContent)
+      await page.waitForFunction(
+        () => typeof window.scene?.pause === 'function' || document.querySelector('output').textContent,
+      )
       assert.equal(await page.locator('output').textContent(), '')
       const dots = await page.evaluate(() => {
         const p = window.scene

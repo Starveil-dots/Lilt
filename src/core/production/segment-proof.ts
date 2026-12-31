@@ -1,6 +1,7 @@
 import type { Layer, Project } from '../model'
 import { samplingTime } from './timing'
 import { readyFrame, shotFrame } from './cuts'
+import { fingerprint } from './cache-key'
 import { waitFrame } from '../png'
 import { paintResults } from '../ink/stage'
 import { type Recipe, drivesScene, runProgram, recipeOutput } from '../ink/program'
@@ -19,11 +20,6 @@ export function replayable(p: Project): string[] {
 }
 
 type Proof = Record<string, string>
-const utf8 = new TextEncoder()
-async function fingerprint(input: string) {
-  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-384', utf8.encode(input)))
-  return btoa(String.fromCharCode(...bytes))
-}
 
 // Fold the canonical brush packets in frame order, independent of the
 // encoder thread, VM path dictionary and timings. Oversized packets opt
@@ -74,7 +70,7 @@ export class Evidence {
     let tick = performance.now()
     for (let i = 0; i < frames; i++) {
       const at = time(i)
-      await readyFrame(view, at)
+      await readyFrame(view, at, true)
       const { p, t, shot } = shotFrame(view, at)
       for (const [id, band] of this.rows) {
         const l = p.layers.find((a) => a.id === id)

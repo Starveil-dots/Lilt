@@ -1,4 +1,5 @@
 import { verifyInk } from '../ink/validate'
+import { verifyFx } from './effect-data'
 import { shiftVoices } from './live-time'
 import type { Project, Track, Cue } from '../model'
 import type { Production, Rig, Camera, Instance } from './data'
@@ -69,6 +70,7 @@ export function checkRelations(p: Project) {
   for (const v of b.voices ?? []) get(v.clip)
   for (const fx of b.effects ?? []) {
     get(fx.clip)
+    verifyFx(fx.type, fx.target, fx.layers, fx.parameters)
     if (fx.type === 'solid' && !fx.color) throw Error('单色效果缺少颜色')
     for (const id of [...fx.layers, fx.relative, fx.source]) has(fx.clip, id, '合成效果')
   }
@@ -153,7 +155,11 @@ export function scaleMotion(p: Project, ratio: number) {
       }
   }
   if (b.cameras[clip]) cameraTracks(b.cameras[clip]).forEach(remap)
-  for (const e of b.effects ?? []) if (e.clip === clip && e.radius) remap(e.radius)
+  for (const e of b.effects ?? [])
+    if (e.clip === clip) {
+      if (e.radius) remap(e.radius)
+      for (const tr of Object.values(e.parameters ?? {})) remap(tr)
+    }
   for (const e of [...b.exposures, ...(b.effects ?? []), ...(b.flat?.grades ?? []), ...(b.flat?.ignores ?? [])])
     if (e.clip === clip) {
       if ('fromWhen' in e && e.fromWhen) e.fromWhen = scaled(e.fromWhen, e.from)
@@ -180,6 +186,7 @@ export function scaleMotion(p: Project, ratio: number) {
   for (const a of b.audio ?? [])
     if (a.clip === clip) {
       a.start *= ratio
+      if (a.gainKeys) remap({ keys: a.gainKeys })
       a.fadeIn *= ratio
       a.fadeOut *= ratio
     }
@@ -255,6 +262,12 @@ export function resizeMotion(p: Project, sx: number, sy: number) {
       if (v.y !== undefined) v.y *= sy
     }
   for (const t of b.turns ?? []) t.axis *= sx
+  for (const fx of b.effects ?? [])
+    for (const [k, tr] of Object.entries(fx.parameters ?? {})) {
+      if (['centerX', 'amplitude'].includes(k)) scale(tr, sx)
+      if (['centerY', 'bandHeight'].includes(k)) scale(tr, sy)
+      if (['radius', 'distance'].includes(k)) scale(tr, size)
+    }
   for (const pose of b.poses ?? []) {
     for (const l of pose.layers) {
       l.values.x *= sx
@@ -384,6 +397,10 @@ export function duplicateMotion(b: Production, o: CopyOpts) {
         if (e.radius) {
           e.radius = structuredClone(e.radius)
           stillFrame([e.radius])
+        }
+        if (e.parameters) {
+          e.parameters = structuredClone(e.parameters)
+          stillFrame(Object.values(e.parameters))
         }
         return still === undefined ? e : { ...e, from: 0, to: o.frames }
       }),

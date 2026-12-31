@@ -74,6 +74,8 @@ function retain(id: string, scene: Project) {
 export function namespace(p: Project, prefix = uid() + '-') {
   for (const c of [p, ...(p.clips ?? [])]) {
     for (const l of c.layers) if (l.image) l.image.asset = prefix + l.image.asset
+    for (const l of c.layers)
+      for (const ref of Object.values(l.live?.program?.images ?? {})) ref.asset = prefix + ref.asset
     if (c.audio) c.audio.id = prefix + c.audio.id
   }
   for (const sound of p.production?.audio ?? []) sound.sound = prefix + sound.sound

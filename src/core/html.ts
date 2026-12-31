@@ -1,6 +1,7 @@
 import packedRuntime from '../../generated/player.gz.txt?raw'
 import { actions } from './clips'
 import { neededInk } from './ink/exchange'
+import { forStorage } from './file-version'
 import { shareWindows } from './ink/panel-archive'
 import { type Project, layer, pruneAssets } from './model'
 import { type Shot, clipID } from './production/data'
@@ -85,7 +86,7 @@ function clean(p: Project, shots?: Shot[], background?: string | null, language?
     copy.production.flat = bank
   }
   pruneAssets(copy)
-  return shareWindows(copy)
+  return forStorage(copy, shareWindows(copy))
 }
 export async function standalone(
   p: Project,

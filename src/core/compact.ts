@@ -3,6 +3,7 @@ import { current, actions, clipProject } from './clips'
 import { render } from './render'
 import { canvas } from './images'
 import { waitFrame, type Sink, encodePNG } from './png'
+import { needMedia } from './production/media-state'
 import type { AtlasOptions } from './game'
 import { strToU8, Zip, ZipPassThrough } from 'fflate'
 
@@ -242,6 +243,8 @@ export async function compactGame(
     const q = clipProject(p, clip.action.id)
     const from = runs.length
     for (let t = 0; t < durations[i]; t++) {
+      const wait = needMedia(q, (t * q.fps) / o.fps)
+      if (wait) await wait
       render(ctx, q, (t * q.fps) / o.fps, { background: o.background })
       const c = cropPixels(new Uint32Array(ctx.getImageData(0, 0, w, h).data.buffer), w, h)
       const sw = c.w * scale,

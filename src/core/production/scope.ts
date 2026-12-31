@@ -1,5 +1,6 @@
 import { dependencies } from '../ink/exchange'
 import { panelInfo } from '../ink/panel-data'
+import { mediaInfo } from '../ink/media-data'
 import { clockAt } from '../ink/score'
 import { type Project, type Layer, type Track, poseChannels, activeCell } from '../model'
 import { transform, inverse, value, fields } from '../motion'
@@ -118,6 +119,7 @@ function scopedData(p: Project, shot: Shot | undefined, q: Query, input: Span, s
           points: a.points,
           part: a.part,
           panel: a.panel && panelInfo(a.panel),
+          media: a.media && mediaInfo(a.media),
           dock: a.dock,
           clip: a.clip,
           clipKeys: a.clipKeys && relevant(a.clipKeys, span, false),
@@ -224,7 +226,7 @@ function scopedData(p: Project, shot: Shot | undefined, q: Query, input: Span, s
     ),
     rig: controls,
     effects: effects
-      .filter((e) => e.layers.some((id) => keep.has(id)))
+      .filter((e) => e.target === 'frame' || e.layers.some((id) => keep.has(id)))
       .map((e) => ({ ...e, layers: e.layers.filter((id) => keep.has(id)) })),
     exposures: b?.exposures
       .filter((v) => v.clip === clip && spans(v, span) && v.layers.some((id) => keep.has(id)))
@@ -307,7 +309,9 @@ export function influence(p: Project, ref: string, action?: string) {
         (module && l.live?.program?.modules?.includes(module)) ||
         (!action && ref === clip) ||
         (base && l.id === layer?.id) ||
-        (!!sheet && l.image?.asset === sheet),
+        (!!sheet &&
+          (l.image?.asset === sheet ||
+            Object.values(l.live?.program?.images ?? {}).some((ref) => ref.asset === sheet))),
     )
     const keep = new Set(selected.map((l) => l.id)),
       bones = new Set<string>()

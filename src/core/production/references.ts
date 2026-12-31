@@ -1,6 +1,8 @@
 import { reserveInk, mapInk, mappedInk } from '../ink/exchange'
 import { flat } from '../ink/score'
+import { forStorage } from '../file-version'
 import { shareWindows } from '../ink/panel-archive'
+import { embedMaterials } from './media-state'
 import { z } from 'zod'
 import { type Project, type Cel, type Layer, projectSpec, layer, uid, pruneAssets } from '../model'
 import { actions, clipProject } from '../clips'
@@ -52,8 +54,8 @@ export function standaloneProject(p: Project): Project {
 
 // Explicit “另存内嵌副本” gathers each immutable shot only once. Normal
 // saves and autosave always retain links and never materialise the film.
-export async function portable(p: Project) {
-  const q = standaloneProject(p),
+export async function portable(p: Project, progress?: (n: number, total: number) => void) {
+  const q = await embedMaterials(standaloneProject(p), progress),
     b = q.production
   if (!b?.shots.some((s) => s.external)) return q
   const packed: Record<string, string> = {}
@@ -103,7 +105,12 @@ export function mapArt(l: Layer, link: Instance): Layer {
   if (!local) throw Error('资产部件映射缺失：' + l.name)
   return {
     ...l,
-    ...mapInk(l, (id) => link.layers[id] ?? id, link.ink),
+    ...mapInk(
+      l,
+      (id) => link.layers[id] ?? id,
+      link.ink,
+      (key) => link.keys[key],
+    ),
     id: local,
     parent: l.parent ? link.layers[l.parent] : link.id,
     image: l.image ? { ...l.image, asset: link.keys[l.image.asset] } : undefined,
@@ -285,7 +292,7 @@ export function savedScene(p: Project) {
   return q
 }
 export function serializeProject(p: Project, unsaved?: boolean) {
-  const data = shareWindows(savedScene(p))
+  const data = forStorage(p, shareWindows(savedScene(p)))
   return JSON.stringify(unsaved === undefined ? data : { ...data, unsaved })
 }
 function graftAssets(p: Project, link: Instance, source: Project) {

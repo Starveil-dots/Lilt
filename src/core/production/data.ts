@@ -1,6 +1,19 @@
 import { z } from 'zod'
-import { idSpec, trackSpec, at, fraction, uniqueIDs, uid, colorSpec, rectSpec, shapeSpec } from '../base'
+import {
+  idSpec,
+  trackSpec,
+  at,
+  fraction,
+  uniqueIDs,
+  uid,
+  colorSpec,
+  rectSpec,
+  shapeSpec,
+  keySpec,
+  sorted,
+} from '../base'
 import { flatSpec, rangeCues } from '../ink/schema'
+import { screenTypes, parameters } from './effect-data'
 import type { Project } from '../model'
 
 export const ids = z.array(idSpec)
@@ -69,6 +82,10 @@ export const soundClipSpec = z.object({
   duration: pos,
   total: pos,
   gain: at,
+  gainKeys: z
+    .array(keySpec.extend({ v: at.max(16) }))
+    .refine(sorted, '音量键需按时间递增')
+    .optional(),
   fadeIn: at,
   fadeOut: at,
   muted: z.boolean(),
@@ -228,10 +245,12 @@ export const effectSpec = z.object({
   ...rangeCues,
   id: idSpec,
   clip: idSpec,
-  layers: ids.min(1),
+  layers: ids,
+  target: z.enum(['frame', 'layers']).optional(),
+  parameters: parameters.optional(),
   from: at,
   to: pos,
-  type: z.enum(['mask', 'solid', 'order', 'line', 'blur']),
+  type: z.enum(['mask', 'solid', 'order', 'line', 'blur', ...screenTypes]),
   radius: trackSpec.optional(),
   source: idSpec.optional(),
   inverted: z.boolean().optional(),

@@ -5,7 +5,7 @@ import { render, snapshot } from '../render'
 import { canvas, getImage, imageCrop, type Bitmap } from '../images'
 import { evaluate } from '../production/evaluate'
 import { normalize } from '../art'
-import { windowFlash } from './window-flash'
+import { flashSeries, eachFlash, flashLabel, flashSize } from './flash-report'
 import { continuity } from './continuity'
 import { workload } from './workload'
 import { applies, rememberScan } from './approval'
@@ -14,7 +14,6 @@ import { clipID } from '../production/data'
 import { matte } from '../production/matte'
 import { waitFrame } from '../png'
 import type { CheckException } from './schema'
-import { flashMonitor } from './flash'
 import { partFrames, paintResults } from './stage'
 import { wires, localStrand, type Wire } from './cord'
 import { measuredLetters, flattenPath } from './letters'
@@ -170,11 +169,7 @@ export async function audit(
     to = opt.to ?? source.frames
   if (from >= to || to > source.frames) throw Error('检查范围超出动作或所选镜头')
   if (opt.at?.some((q) => q.frame < from || q.frame >= to)) throw Error('临时放大帧号超出检查范围')
-  const sample = Math.min(1, 320 / Math.max(source.width, source.height))
-  const paper = canvas(
-    Math.max(1, Math.round(source.width * sample)),
-    Math.max(1, Math.round(source.height * sample)),
-  )
+  const paper = canvas(...flashSize(source.width, source.height))
   const ctx = paper.getContext('2d', { willReadFrequently: true })!
   const issues: Problem[] = [],
     series = new Map<string, Problem>()
@@ -184,14 +179,13 @@ export async function audit(
   const transparent: number[] = []
   let maxClear = 0,
     firstFill: string | undefined
-  const flash = flashMonitor(paper.width, paper.height, source.fps)
+  const flash = flashSeries(paper.width, paper.height, source.fps)
   const view = viewOf(source)
   const origin = view?.scope.shot
     ? timeline(view.root).find((r) => r.shot.id === view.segments[0].shot.id)!.start
     : 0
   const filmRules = view ? (view.root.production?.flat?.ignores ?? []).filter((e) => e.clip === '@film') : []
   const rules = new Map<number, CheckException[]>()
-  const windows = windowFlash(paper.width, paper.height, source.fps)
   const motion = continuity(opt.join, opt.gap),
     meter = workload()
   const declared = new Set<string>(),
@@ -378,15 +372,6 @@ export async function audit(
     if (Math.abs(center - frame) < Math.abs(center - group.mid.frame)) group.mid = crop
     hands.set(id, group)
   }
-  const flashes: {
-    at: number
-    shot?: string
-    legacy: number
-    red: number
-    net: number
-    netRed: number
-    cross: boolean
-  }[] = []
   const blank = new Map<string, Problem>()
   const declaredArt = new Set<string>()
   const failed = new Set<number>()
@@ -698,21 +683,17 @@ export async function audit(
         area,
       )
     }
-    const diff = flash.push(pixels, frame)
-    if (diff.changed) {
+    if (
+      flash.push(
+        pixels,
+        frame,
+        shot,
+        !!(seg && seg.start > from && frame - seg.start < Math.max(1, Math.round(source.fps))),
+      )
+    ) {
       finishHold(frame)
       freezeAt = frame
     }
-    const net = windows.push(pixels, frame)
-    flashes.push({
-      at: frame,
-      shot,
-      legacy: diff.peak,
-      red: diff.red,
-      net: net.light.rate,
-      netRed: net.red.rate,
-      cross: !!(seg && seg.start > from && frame - seg.start < Math.max(1, Math.round(source.fps))),
-    })
     if (performance.now() - tick > 45) {
       progress?.((frame + 1 - from) / (to - from))
       await waitFrame()
@@ -733,85 +714,36 @@ export async function audit(
         if (from <= (span?.start ?? 0) && to >= (span?.end ?? source.frames))
           add(item, covered(item.frame, 'empty', item.layer))
       }
-  // Preserve simultaneous net flashes and the legacy area statistic.
-  // A burst that only the legacy detector sees is a separate review,
-  // including counter-phase checkerboards that cancel in the sliding window.
-  for (let i = 0; i < flashes.length; ) {
-    const any = (f: (typeof flashes)[number]) => f.legacy > 3 || f.red > 0 || f.net > 3 || f.netRed > 3
-    if (!any(flashes[i])) {
-      i++
-      continue
-    }
-    let j = i,
-      high = 0
-    while (j < flashes.length && any(flashes[j])) {
-      const v = flashes[j++]
-      high = Math.max(high, v.legacy, v.red, v.net, v.netRed)
-    }
-    for (; i < j; i++) {
-      const f = flashes[i],
-        rate = Math.max(f.net, f.netRed),
-        old = Math.max(f.legacy, f.red)
-      const entries = rules.get(f.at) ?? []
-      for (const rule of entries)
-        if (
-          (rule.kind === 'flash' || rule.kind === 'red') &&
-          rule.max === undefined &&
-          (!f.cross || rule.clip === '@film')
-        ) {
-          const n = rule.kind === 'flash' ? old : f.red
-          if (n) noLimit.set(rule.id, Math.max(noLimit.get(rule.id) ?? 0, n))
-        }
-      if (rate > 3) {
-        const red = f.netRed > f.net
-        report(
-          red ? 'windowRed' : 'windowFlash',
-          'window',
-          '滑窗一秒内 ' + rate + ' 次' + (red ? '饱和红' : '明暗') + '往返' + (f.cross ? ' · 跨切点' : ''),
-          undefined,
-          rate,
-          undefined,
-          f.at,
-          f.shot,
-          false,
-          f.cross,
-        )
-      } else if (old > 3) {
-        report(
-          'flash',
-          'legacy',
-          '分区一秒内 ' + old + ' 次往返，可能是平移，也可能是反相闪',
-          undefined,
-          old,
-          undefined,
-          f.at,
-          f.shot,
-          true,
-          f.cross,
-        )
-      } else if (high <= 3 && f.red) {
-        report(
-          'red',
-          'red',
-          '一秒内 ' + f.red + ' 次大面积饱和红往返',
-          undefined,
-          f.red,
-          undefined,
-          f.at,
-          f.shot,
-          false,
-          f.cross,
-        )
+  eachFlash(flash.samples, (f, kind, n, review) => {
+    const old = Math.max(f.legacy, f.red)
+    const entries = rules.get(f.at) ?? []
+    for (const rule of entries)
+      if (
+        (rule.kind === 'flash' || rule.kind === 'red') &&
+        rule.max === undefined &&
+        (!f.cross || rule.clip === '@film')
+      ) {
+        const n = rule.kind === 'flash' ? old : f.red
+        if (n) noLimit.set(rule.id, Math.max(noLimit.get(rule.id) ?? 0, n))
       }
-    }
-  }
+    if (kind)
+      report(
+        kind,
+        kind === 'flash' ? 'legacy' : kind === 'red' ? 'red' : 'window',
+        flashLabel(kind, n, f.cross),
+        undefined,
+        n,
+        undefined,
+        f.at,
+        f.shot,
+        review,
+        f.cross,
+      )
+  })
   for (const [id, amount] of noLimit) warnings.add('例外 ' + id + '：现在 ' + amount + ' 次，放行没记上限')
   if (!partial && !view?.scope.shot)
     rememberScan(view?.root ?? source, !!view?.scope.film, from, to, [...issues, ...ignored, ...reviews])
   const all = [...hands.values()].sort((a, b) => Number(!a.trouble) - Number(!b.trouble))
-  const block = flash.summary(),
-    windowed = windows.summary()
-  const extraRed = windowed.red > block.red
   const skipped = [...declared].filter((k) => !included.has(k))
   const pages: Crop[] = []
   const added = new Map<number, Point[]>()
@@ -859,14 +791,7 @@ export async function audit(
     total: issues.length,
     issues: issues.sort((a, b) => a.frame - b.frame),
     sample: [paper.width, paper.height],
-    flash: {
-      ...block,
-      block,
-      window: windowed,
-      red: Math.max(windowed.red, block.red),
-      redFrame: extraRed ? windowed.redFrame : block.redFrame,
-      redTimes: extraRed ? windowed.redTimes : block.redTimes,
-    },
+    flash: flash.summary(),
     transparent: {
       first: transparent[0] ?? null,
       frames: transparent,
